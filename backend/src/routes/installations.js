@@ -1691,12 +1691,7 @@ function extractInstCategory(inst) {
 // GET /api/installations/daily-log - Date-wise installation grouping, daily summaries and record ledger
 router.get('/daily-log', (req, res) => {
   try {
-    const { syncFitmentsToInstallations, standardizeDate, extractInstallationDate } = require('../db/syncFitments');
-    try {
-      syncFitmentsToInstallations();
-    } catch (sErr) {
-      console.warn('[DailyLog] Sync fitments notice:', sErr.message);
-    }
+    const { standardizeDate, extractInstallationDate } = require('../db/syncFitments');
 
     const today = new Date().toISOString().split('T')[0];
     const requestedDate = req.query.date ? standardizeDate(req.query.date) : today;
@@ -2427,15 +2422,30 @@ function cleanDeviceAfterInstallationDelete(devId, imei) {
 
     if (!dev) return;
 
+    let attrs = {};
+    try { attrs = JSON.parse(dev.additional_attributes || '{}'); } catch { attrs = {}; }
+    const vehKeys = [
+      'VEHICLE NUMBER', 'Vehicle Number', 'Vehicle ID', 'Vehicle No', 'VEHICLE NO', 
+      'Reg No', 'vehicle_number', 'vehicle_no', 'MACHINERY NUMBER', 'EQUIPMENT NUMBER'
+    ];
+    for (const vk of vehKeys) {
+      if (attrs[vk]) {
+        attrs['PREV_' + vk] = attrs[vk];
+        delete attrs[vk];
+      }
+    }
+    attrs['INSTALLATION_DELETED'] = true;
+
     // Reset device status to warehouse stock while safely retaining customer & vehicle metadata in history
     db.prepare(`
       UPDATE devices 
       SET current_status = 'IN_WAREHOUSE', 
           current_holder_type = 'WAREHOUSE', 
-          current_holder_name = 'Central Warehouse', 
+          current_holder_name = 'Central Warehouse',
+          additional_attributes = ?,
           updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
-    `).run(dev.id);
+    `).run(JSON.stringify(attrs), dev.id);
   } catch (err) {
     console.warn('[cleanDeviceAfterInstallationDelete error]', err.message);
   }

@@ -34,8 +34,12 @@ const db = new Database(dbPath);
 db.pragma('foreign_keys = ON');
 db.pragma('journal_mode = WAL');
 db.pragma('synchronous = NORMAL');
-db.pragma('wal_autocheckpoint = 100');
+db.pragma('wal_autocheckpoint = 1000');
 db.pragma('busy_timeout = 10000');
+// Strict memory limits to protect Render 512MB RAM free tier
+db.pragma('cache_size = -8000'); // Limit page cache to ~8MB RAM
+db.pragma('temp_store = MEMORY');
+db.pragma('mmap_size = 30000000'); // 30MB memory-mapped I/O
 
 const cloudSync = require('./cloudSync');
 
@@ -59,18 +63,16 @@ async function createBackup(customName) {
 // Safe backup helper
 // (Automatic periodic backups & cloud sync run after boot restore)
 
-
-// Periodically run WAL checkpoint to ensure all transactions are flushed to disk
+// Periodically run WAL checkpoint to keep WAL file compact without burning CPU
 const checkpointTimer = setInterval(() => {
   try {
-    db.pragma('wal_checkpoint(TRUNCATE)');
-    cloudSync.triggerDebouncedSync(5000);
+    db.pragma('wal_checkpoint(PASSIVE)');
   } catch (e) { }
-}, 5 * 60 * 1000); // Every 5 minutes
+}, 15 * 60 * 1000); // Lean 15-minute checkpoint
 checkpointTimer.unref(); // Prevents timer from keeping CLI scripts alive
 
-// Start background periodic cloud sync
-cloudSync.startPeriodicSync(5);
+// Periodic cloud sync safety net (runs every 30 minutes instead of every 5 min)
+cloudSync.startPeriodicSync(30);
 
 function flushAndCheckpoint() {
   try {
@@ -338,8 +340,18 @@ function initDatabase() {
   try { db.exec("ALTER TABLE users ADD COLUMN allowed_columns TEXT DEFAULT '[]';"); } catch (e) { }
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_holder_name ON devices(current_holder_name);"); } catch (e) { }
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_status ON devices(current_status);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_imei ON devices(imei_number);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_type_id ON devices(device_type_id);"); } catch (e) { }
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_dispatches_dealer ON dispatches(dealer_name);"); } catch (e) { }
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_rma_status ON devices(rma_status);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_installations_date ON installations(installation_date);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_installations_imei ON installations(imei_number);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_installations_payment ON installations(payment_status);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_installations_vehicle ON installations(vehicle_number);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_dispatch_items_imei ON dispatch_items(imei_number);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_dispatch_items_dispatch_id ON dispatch_items(dispatch_id);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone_number);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_expenses_date ON expenses(expense_date);"); } catch (e) { }
 
   // Expenses Schema Migration: Expand categories and add tracking fields
   try {

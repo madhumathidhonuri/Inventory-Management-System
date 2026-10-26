@@ -2099,6 +2099,128 @@ export async function exportAllDealersMatrixExcel({ periodLabel = 'All Time', su
   window.URL.revokeObjectURL(url);
 }
 
+/**
+ * Exports Monthly Dealer Performance & Financial Matrix Excel
+ */
+export async function exportMonthlyDealersExcel({ monthLabel = '', summary = {}, dealers = [], records = [] }) {
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'FuelTracks IMS';
+  workbook.created = new Date();
+
+  // Sheet 1: Dealer Summary
+  const dealerSheet = workbook.addWorksheet('Dealers Summary', { views: [{ showGridLines: true }] });
+  dealerSheet.columns = [
+    { header: '#', key: 'sl', width: 6 },
+    { header: 'Dealer / Channel Partner', key: 'dealer', width: 28 },
+    { header: 'Units Installed', key: 'installed', width: 16 },
+    { header: 'Total Billed (₹)', key: 'billed', width: 18 },
+    { header: 'Amount Paid (₹)', key: 'paid', width: 18 },
+    { header: 'Pending Due (₹)', key: 'pending', width: 18 },
+    { header: 'Collection Rate (%)', key: 'rate', width: 18 }
+  ];
+
+  const headerRow = dealerSheet.getRow(1);
+  headerRow.height = 26;
+  headerRow.eachCell((cell) => {
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+    cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.alignment = { vertical: 'middle', horizontal: 'center' };
+  });
+
+  dealers.forEach((d, idx) => {
+    const row = dealerSheet.addRow({
+      sl: idx + 1,
+      dealer: d.dealer_name,
+      installed: d.installed_count,
+      billed: d.total_revenue,
+      paid: d.total_paid,
+      pending: d.total_pending,
+      rate: `${d.collection_rate || 0}%`
+    });
+    row.height = 22;
+    row.getCell('billed').numFmt = '₹#,##0.00';
+    row.getCell('paid').numFmt = '₹#,##0.00';
+    row.getCell('pending').numFmt = '₹#,##0.00';
+    row.getCell('rate').alignment = { horizontal: 'center' };
+    row.getCell('installed').alignment = { horizontal: 'center' };
+  });
+
+  // Total Summary Row
+  const totalRow = dealerSheet.addRow({
+    sl: '',
+    dealer: 'TOTAL FOR MONTH',
+    installed: summary.total_installed || 0,
+    billed: summary.total_revenue || 0,
+    paid: summary.total_paid || 0,
+    pending: summary.total_pending || 0,
+    rate: `${summary.collection_rate || 0}%`
+  });
+  totalRow.height = 24;
+  totalRow.eachCell(cell => {
+    cell.font = { name: 'Segoe UI', size: 10, bold: true };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+  });
+  totalRow.getCell('billed').numFmt = '₹#,##0.00';
+  totalRow.getCell('paid').numFmt = '₹#,##0.00';
+  totalRow.getCell('pending').numFmt = '₹#,##0.00';
+
+  // Sheet 2: Detailed Installation Records
+  if (records && records.length > 0) {
+    const recordsSheet = workbook.addWorksheet('Vehicle Installations', { views: [{ showGridLines: true }] });
+    recordsSheet.columns = [
+      { header: '#', key: 'sl', width: 6 },
+      { header: 'Installation Date', key: 'date', width: 16 },
+      { header: 'Vehicle Number', key: 'veh', width: 18 },
+      { header: 'IMEI Number', key: 'imei', width: 20 },
+      { header: 'Dealer / Partner', key: 'dealer', width: 24 },
+      { header: 'Category', key: 'cat', width: 16 },
+      { header: 'Customer Name', key: 'cust', width: 24 },
+      { header: 'Contact', key: 'phone', width: 16 },
+      { header: 'Amount (₹)', key: 'amt', width: 14 },
+      { header: 'Payment Status', key: 'status', width: 16 }
+    ];
+
+    const rHeader = recordsSheet.getRow(1);
+    rHeader.height = 26;
+    rHeader.eachCell(cell => {
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0F766E' } };
+      cell.font = { name: 'Segoe UI', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+      cell.alignment = { vertical: 'middle', horizontal: 'center' };
+    });
+
+    records.forEach((r, idx) => {
+      const row = recordsSheet.addRow({
+        sl: idx + 1,
+        date: r.installation_date,
+        veh: r.vehicle_number,
+        imei: r.imei_number,
+        dealer: r.dealer,
+        cat: r.category,
+        cust: r.customer_name || '—',
+        phone: r.customer_contact || '—',
+        amt: r.sale_price,
+        status: r.payment_status
+      });
+      row.height = 20;
+      row.getCell('amt').numFmt = '₹#,##0.00';
+      row.getCell('status').alignment = { horizontal: 'center' };
+    });
+  }
+
+  const safeMonth = (monthLabel || 'Monthly').replace(/[^a-zA-Z0-9_\s-]/g, '_');
+  const filename = `Monthly_Dealer_Installations_${safeMonth}.xlsx`;
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.URL.revokeObjectURL(url);
+}
+
 
 
 

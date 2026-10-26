@@ -60,6 +60,9 @@ function standardizeDate(rawDate) {
  * Extract vehicle number from device and attributes
  */
 function extractVehicleNumber(dev = {}, attrs = {}) {
+  if (attrs && (attrs['INSTALLATION_DELETED'] === true || attrs['INSTALLATION_DELETED'] === 'true')) {
+    return '';
+  }
   const keys = [
     'VEHICLE NUMBER', 'Vehicle Number', 'Vehicle ID', 'Vehicle No', 'VEHICLE NO', 
     'Reg No', 'vehicle_number', 'vehicle_no', 'MACHINERY NUMBER', 'EQUIPMENT NUMBER'
@@ -132,6 +135,9 @@ function extractPaymentStatus(attrs = {}) {
   const rawStatus = attrs['AMOUNT RECEIVED'] || attrs['Amount Received'] || attrs['PAYMENT STATUS'] || attrs['Payment Status'] || attrs['AMOUNT RECEIVED STATUS'] || '';
   if (rawStatus && String(rawStatus).trim()) {
     const val = String(rawStatus).trim().toUpperCase();
+    if (val.includes('PARTIAL')) {
+      return 'PARTIAL';
+    }
     if (val.includes('NOT') || val.includes('UNPAID') || val.includes('PENDING') || val.includes('DUE') || val === 'NO') {
       return 'PENDING';
     }
@@ -348,6 +354,11 @@ function syncFitmentsToInstallations(dbParam) {
           );
           createdCount++;
         } else {
+          // Preserve existing payment status if already recorded/paid/partial in ledger unless explicit update
+          const effectivePayment = (existing.payment_status && existing.payment_status !== 'PENDING') 
+            ? existing.payment_status 
+            : paymentStatus;
+
           // Update installation record with linked device_id and latest status
           updateInstStmt.run(
             dev.id,
@@ -358,7 +369,7 @@ function syncFitmentsToInstallations(dbParam) {
             effectiveVehicle,
             category,
             salePrice,
-            paymentStatus,
+            effectivePayment,
             softwareUser,
             softwarePass,
             location || null,

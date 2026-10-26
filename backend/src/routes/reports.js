@@ -3042,5 +3042,214 @@ router.get('/dealers-matrix', (req, res) => {
   }
 });
 
+// GET /api/reports/monthly-installations-matrix - Comprehensive Month-Wise Installations & Dealers Financial Matrix
+router.get('/monthly-installations-matrix', (req, res) => {
+  try {
+    const { month } = req.query; // e.g. '2026-10' or 'ALL'
+
+    function resolveInstallationDealer(inst, devAttrs = {}) {
+      if (devAttrs['DEALER'] && String(devAttrs['DEALER']).trim()) {
+        return String(devAttrs['DEALER']).trim();
+      }
+      if (devAttrs['STOCK PLACE'] && String(devAttrs['STOCK PLACE']).trim()) {
+        const sp = String(devAttrs['STOCK PLACE']).trim();
+        if (!/warehouse|return/i.test(sp)) return sp;
+      }
+      if (inst.sales_manager && String(inst.sales_manager).trim() && !/admin|technician/i.test(inst.sales_manager)) {
+        return String(inst.sales_manager).trim();
+      }
+      if (inst.sales_person && String(inst.sales_person).trim() && !/admin|technician/i.test(inst.sales_person)) {
+        return String(inst.sales_person).trim();
+      }
+      if (inst.installed_by && String(inst.installed_by).trim() && !/technician/i.test(inst.installed_by)) {
+        return String(inst.installed_by).trim();
+      }
+      if (inst.installation_location && String(inst.installation_location).trim() && !/field site/i.test(inst.installation_location)) {
+        return String(inst.installation_location).trim();
+      }
+      return 'Direct / Central Branch';
+    }
+
+    const allInsts = db.prepare(`
+      SELECT 
+        i.*, 
+        d.current_holder_name, 
+        d.additional_attributes as device_additional_attributes,
+        d.vendor_name,
+        dt.name as device_type_name
+      FROM installations i
+      LEFT JOIN devices d ON i.device_id = d.id
+      LEFT JOIN device_types dt ON d.device_type_id = dt.id
+      WHERE i.installation_date IS NOT NULL AND i.installation_date != ''
+      ORDER BY i.installation_date DESC, i.id DESC
+    `).all();
+
+    const monthNames = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    const monthsMap = {};
+
+    for (const row of allInsts) {
+      const mKey = String(row.installation_date).substring(0, 7);
+      if (!/^\d{4}-\d{2}$/.test(mKey)) continue;
+
+      if (!monthsMap[mKey]) {
+        const [y, m] = mKey.split('-');
+        const mLabel = `${monthNames[parseInt(m, 10) - 1]} ${y}`;
+        monthsMap[mKey] = {
+          month: mKey,
+          month_label: mLabel,
+          total_installed: 0,
+          total_revenue: 0,
+          total_paid: 0,
+          total_pending: 0,
+          paid_count: 0,
+          pending_count: 0,
+          partial_count: 0,
+          dealers_map: {},
+          records: []
+        };
+      }
+
+      let devAttrs = {};
+      try { devAttrs = JSON.parse(row.device_additional_attributes || '{}'); } catch {}
+
+      const dealer = resolveInstallationDealer(row, devAttrs);
+      const price = parseFloat(row.sale_price) || 0;
+      const payStatus = (row.payment_status || 'PENDING').toUpperCase();
+      const isPaid = payStatus.includes('REC') || payStatus.includes('PAID');
+      const isPartial = payStatus.includes('PARTIAL');
+
+      const mEntry = monthsMap[mKey];
+      mEntry.total_installed++;
+      mEntry.total_revenue += price;
+      if (isPaid) {
+        mEntry.paid_count++;
+        mEntry.total_paid += price;
+      } else if (isPartial) {
+        mEntry.partial_count++;
+        const paidAmt = parseFloat(row.amount_paid) || 0;
+        mEntry.total_paid += paidAmt;
+        mEntry.total_pending += Math.max(0, price - paidAmt);
+      } else {
+        mEntry.pending_count++;
+        mEntry.total_pending += price;
+      }
+
+      if (!mEntry.dealers_map[dealer]) {
+        mEntry.dealers_map[dealer] = {
+          dealer_name: dealer,
+          installed_count: 0,
+          total_revenue: 0,
+          total_paid: 0,
+          total_pending: 0,
+          paid_count: 0,
+          pending_count: 0,
+          partial_count: 0,
+          categories: {},
+          vehicles: []
+        };
+      }
+
+      const dEntry = mEntry.dealers_map[dealer];
+      dEntry.installed_count++;
+      dEntry.total_revenue += price;
+      if (isPaid) {
+        dEntry.paid_count++;
+        dEntry.total_paid += price;
+      } else if (isPartial) {
+        dEntry.partial_count++;
+        const paidAmt = parseFloat(row.amount_paid) || 0;
+        dEntry.total_paid += paidAmt;
+        dEntry.total_pending += Math.max(0, price - paidAmt);
+      } else {
+        dEntry.pending_count++;
+        dEntry.total_pending += price;
+      }
+
+      const cat = (devAttrs['CATEGORY'] || row.vehicle_type || 'VLTD').toUpperCase();
+      dEntry.categories[cat] = (dEntry.categories[cat] || 0) + 1;
+
+      const recordItem = {
+        id: row.id,
+        vehicle_number: row.vehicle_number,
+        imei_number: row.imei_number,
+        customer_name: row.customer_name,
+        customer_contact: row.customer_contact,
+        installation_date: row.installation_date,
+        sale_price: price,
+        payment_status: row.payment_status || 'PENDING',
+        dealer: dealer,
+        category: cat
+      };
+      dEntry.vehicles.push(recordItem);
+      mEntry.records.push(recordItem);
+    }
+
+    const sortedMonthKeys = Object.keys(monthsMap).sort().reverse();
+    const currentMonthKey = new Date().toISOString().substring(0, 7);
+    const activeMonth = month && month !== 'ALL' && monthsMap[month]
+      ? month
+      : (monthsMap[currentMonthKey] ? currentMonthKey : (sortedMonthKeys.length > 0 ? sortedMonthKeys[0] : currentMonthKey));
+
+    const selectedEntry = monthsMap[activeMonth] || {
+      month: activeMonth,
+      month_label: activeMonth,
+      total_installed: 0,
+      total_revenue: 0,
+      total_paid: 0,
+      total_pending: 0,
+      paid_count: 0,
+      pending_count: 0,
+      partial_count: 0,
+      dealers_map: {},
+      records: []
+    };
+
+    const dealersList = Object.values(selectedEntry.dealers_map)
+      .sort((a, b) => b.installed_count - a.installed_count)
+      .map(d => ({
+        ...d,
+        collection_rate: d.total_revenue > 0 ? Math.round((d.total_paid / d.total_revenue) * 100) : (d.pending_count === 0 ? 100 : 0)
+      }));
+
+    const monthsSummary = sortedMonthKeys.map(k => {
+      const item = monthsMap[k];
+      return {
+        month: item.month,
+        month_label: item.month_label,
+        total_installed: item.total_installed,
+        total_revenue: item.total_revenue,
+        total_paid: item.total_paid,
+        total_pending: item.total_pending,
+        paid_count: item.paid_count,
+        pending_count: item.pending_count,
+        dealers_count: Object.keys(item.dealers_map).length
+      };
+    });
+
+    res.json({
+      success: true,
+      months: monthsSummary,
+      selected_month: activeMonth,
+      month_label: selectedEntry.month_label,
+      summary: {
+        total_installed: selectedEntry.total_installed,
+        total_revenue: selectedEntry.total_revenue,
+        total_paid: selectedEntry.total_paid,
+        total_pending: selectedEntry.total_pending,
+        paid_count: selectedEntry.paid_count,
+        pending_count: selectedEntry.pending_count,
+        partial_count: selectedEntry.partial_count,
+        dealers_count: dealersList.length,
+        collection_rate: selectedEntry.total_revenue > 0 ? Math.round((selectedEntry.total_paid / selectedEntry.total_revenue) * 100) : (selectedEntry.pending_count === 0 ? 100 : 0)
+      },
+      dealers: dealersList,
+      records: selectedEntry.records
+    });
+  } catch (err) {
+    console.error('[Reports] Monthly Installations Matrix error:', err.message);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 module.exports = router;
 

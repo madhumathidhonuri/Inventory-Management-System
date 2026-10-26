@@ -1,8 +1,59 @@
 const API_BASE = '/api';
 
+// 🚀 In-Memory Request Cache to save Render free tier bandwidth & CPU
+const apiCache = new Map();
+const DEFAULT_CACHE_TTL = 60 * 1000; // 60 seconds
+
+export function clearApiCache(prefix = '') {
+  if (!prefix) {
+    apiCache.clear();
+  } else {
+    for (const key of apiCache.keys()) {
+      if (key.includes(prefix)) {
+        apiCache.delete(key);
+      }
+    }
+  }
+}
+
+export async function cachedFetch(url, options = {}, ttlMs = DEFAULT_CACHE_TTL) {
+  const method = (options.method || 'GET').toUpperCase();
+  if (method !== 'GET') {
+    clearApiCache();
+    return fetch(url, options);
+  }
+
+  if (options.noCache) {
+    apiCache.delete(url);
+    return fetch(url, options);
+  }
+
+  const cached = apiCache.get(url);
+  const now = Date.now();
+  if (cached && now - cached.timestamp < ttlMs) {
+    return {
+      ok: true,
+      status: 200,
+      json: async () => JSON.parse(JSON.stringify(cached.data)),
+      clone: () => ({ json: async () => JSON.parse(JSON.stringify(cached.data)) })
+    };
+  }
+
+  const res = await fetch(url, options);
+  if (res.ok) {
+    try {
+      const cloned = res.clone();
+      cloned.json().then(data => {
+        apiCache.set(url, { timestamp: Date.now(), data });
+      }).catch(() => {});
+    } catch (e) {}
+  }
+  return res;
+}
+
 export async function fetchStats(params = {}) {
   const query = new URLSearchParams(params).toString();
-  const res = await fetch(`${API_BASE}/dashboard/stats?${query}`);
+  const res = await cachedFetch(`${API_BASE}/dashboard/stats?${query}`, {}, 30000);
   if (!res.ok) throw new Error('Failed to fetch dashboard stats');
   return res.json();
 }
@@ -298,8 +349,9 @@ export async function uploadDailyInstallationExcel(formDataOrPayload) {
 }
 
 export async function fetchDailyInstallationLog(params = {}) {
-  const query = new URLSearchParams(params).toString();
-  const res = await fetch(`${API_BASE}/installations/daily-log${query ? `?${query}` : ''}`);
+  const { noCache, ...restParams } = params;
+  const query = new URLSearchParams(restParams).toString();
+  const res = await cachedFetch(`${API_BASE}/installations/daily-log${query ? `?${query}` : ''}`, { noCache }, 30000);
   if (!res.ok) throw new Error('Failed to fetch daily installation log');
   return res.json();
 }
@@ -835,9 +887,18 @@ export async function commitPaymentExcel(formDataOrPayload) {
 // 🏢 DEALERS MATRIX & MULTI-DEALER REPORT API
 // ==========================================
 export async function fetchDealersMatrix(params = {}) {
-  const query = new URLSearchParams(params).toString();
-  const res = await fetch(`${API_BASE}/reports/dealers-matrix?${query}`);
+  const { noCache, ...restParams } = params;
+  const query = new URLSearchParams(restParams).toString();
+  const res = await cachedFetch(`${API_BASE}/reports/dealers-matrix?${query}`, { noCache }, 60000);
   if (!res.ok) throw new Error('Failed to fetch dealers matrix report');
+  return res.json();
+}
+
+export async function fetchMonthlyInstallationsMatrix(params = {}) {
+  const { noCache, ...restParams } = params;
+  const query = new URLSearchParams(restParams).toString();
+  const res = await cachedFetch(`${API_BASE}/reports/monthly-installations-matrix?${query}`, { noCache }, 60000);
+  if (!res.ok) throw new Error('Failed to fetch monthly installations matrix');
   return res.json();
 }
 

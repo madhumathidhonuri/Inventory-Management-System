@@ -3,10 +3,15 @@ const cors = require('cors');
 const path = require('path');
 const dotenv = require('dotenv');
 
+const compression = require('compression');
+
 dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+
+// Enable HTTP response compression (drastically cuts payload size and memory load on Render)
+app.use(compression());
 
 // Enable CORS and JSON parsing
 app.use(cors());

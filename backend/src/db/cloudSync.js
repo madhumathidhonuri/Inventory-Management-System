@@ -213,6 +213,7 @@ async function uploadToCloud(customFilePath) {
     syncStatus.lastSyncStatus = 'SUCCESS';
     syncStatus.lastSyncSize = fileSize;
     syncStatus.lastError = null;
+    hasPendingWrites = false;
 
     console.log(`[CloudSync] Database successfully synced to ${syncStatus.provider} (${(fileSize / 1024).toFixed(1)} KB).`);
 
@@ -233,20 +234,23 @@ async function uploadToCloud(customFilePath) {
 
 // Debounced sync for rapid writes
 let debounceTimer = null;
+let hasPendingWrites = false;
+
 function triggerDebouncedSync(delayMs = 5000) {
   if (!isConfigured()) return;
+  hasPendingWrites = true;
   if (debounceTimer) clearTimeout(debounceTimer);
   debounceTimer = setTimeout(() => {
     uploadToCloud();
   }, delayMs);
 }
 
-// Background periodic sync
+// Background periodic sync (acts as a safety net only if writes occurred)
 let periodicTimer = null;
-function startPeriodicSync(intervalMinutes = 5) {
+function startPeriodicSync(intervalMinutes = 30) {
   if (periodicTimer) clearInterval(periodicTimer);
   periodicTimer = setInterval(() => {
-    if (isConfigured()) {
+    if (isConfigured() && hasPendingWrites) {
       uploadToCloud();
     }
   }, intervalMinutes * 60 * 1000);

@@ -80,8 +80,11 @@ export default function DealersMatrixReportModal({ isOpen, onClose }) {
       setStartDate(firstOfMonthStr);
       setEndDate(todayStr);
     } else if (mode === 'last_month') {
-      const firstPrev = new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString().split('T')[0];
-      const lastPrev = new Date(now.getFullYear(), now.getMonth(), 0).toISOString().split('T')[0];
+      const prevYear = now.getMonth() === 0 ? now.getFullYear() - 1 : now.getFullYear();
+      const prevMonth = now.getMonth() === 0 ? 12 : now.getMonth();
+      const lastDayOfPrevMonth = new Date(prevYear, prevMonth, 0).getDate();
+      const firstPrev = `${prevYear}-${String(prevMonth).padStart(2, '0')}-01`;
+      const lastPrev = `${prevYear}-${String(prevMonth).padStart(2, '0')}-${String(lastDayOfPrevMonth).padStart(2, '0')}`;
       setStartDate(firstPrev);
       setEndDate(lastPrev);
     } else if (mode === 'all') {

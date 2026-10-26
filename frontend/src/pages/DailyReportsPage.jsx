@@ -32,21 +32,31 @@ import {
   X,
   ShieldAlert,
   Check,
-  Building2
+  Building2,
+  TrendingUp,
+  ChevronDown,
+  ChevronUp,
+  FileText,
+  Boxes,
+  Award
 } from 'lucide-react';
 import {
   fetchDailyInstallationLog,
   deleteInstallationsByDate,
   clearAllInstallations,
   deleteInstallation,
-  bulkDeleteInstallations
+  bulkDeleteInstallations,
+  fetchMonthlyInstallationsMatrix
 } from '../services/api';
-import { exportInstallationsToExcel } from '../utils/excelExport';
+import { exportInstallationsToExcel, exportMonthlyDealersExcel } from '../utils/excelExport';
 import DailyInstallationUploadModal from '../components/DailyInstallationUploadModal';
 import BulkPaymentUploadModal from '../components/BulkPaymentUploadModal';
 import PaymentQrModal from '../components/PaymentQrModal';
 import DealersMatrixReportModal from '../components/DealersMatrixReportModal';
-import { buildCustomerCredentialsWhatsAppMessage, buildPaymentQrWhatsAppMessage } from '../utils/whatsapp';
+import {
+  buildPaymentQrWhatsAppMessage,
+  buildPaymentDueReminderWhatsAppMessage
+} from '../utils/whatsapp';
 
 export default function DailyReportsPage({ onOpenTraceDrawer }) {
   const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
@@ -91,6 +101,66 @@ export default function DailyReportsPage({ onOpenTraceDrawer }) {
   // Dealers Matrix Modal State
   const [showDealersModal, setShowDealersModal] = useState(false);
 
+  // Monthly Matrix View State
+  const [viewTab, setViewTab] = useState('DAILY'); // 'DAILY' | 'MONTHLY'
+  const [monthlyData, setMonthlyData] = useState(null);
+  const [selectedMonth, setSelectedMonth] = useState('');
+  const [monthlyLoading, setMonthlyLoading] = useState(false);
+  const [expandedDealer, setExpandedDealer] = useState(null);
+  const [monthlySearch, setMonthlySearch] = useState('');
+
+  const loadMonthlyData = async (monthToLoad) => {
+    setMonthlyLoading(true);
+    try {
+      const res = await fetchMonthlyInstallationsMatrix({ month: monthToLoad || '' });
+      if (res.success) {
+        setMonthlyData(res);
+        if (!selectedMonth && res.selected_month) {
+          setSelectedMonth(res.selected_month);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load monthly installations matrix:', err);
+    } finally {
+      setMonthlyLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (viewTab === 'MONTHLY') {
+      loadMonthlyData(selectedMonth);
+    }
+  }, [viewTab, selectedMonth]);
+
+  const filteredMonthlyDealers = useMemo(() => {
+    if (!monthlyData?.dealers) return [];
+    if (!monthlySearch.trim()) return monthlyData.dealers;
+    const q = monthlySearch.trim().toLowerCase();
+    return monthlyData.dealers.filter(d =>
+      d.dealer_name.toLowerCase().includes(q)
+    );
+  }, [monthlyData, monthlySearch]);
+
+  const handleExportMonthlyExcel = async () => {
+    if (!monthlyData || !monthlyData.dealers?.length) {
+      alert('No monthly dealer data available to export.');
+      return;
+    }
+    setExporting(true);
+    try {
+      await exportMonthlyDealersExcel({
+        monthLabel: monthlyData.month_label,
+        summary: monthlyData.summary,
+        dealers: filteredMonthlyDealers,
+        records: monthlyData.records
+      });
+    } catch (err) {
+      alert('Failed to export monthly Excel: ' + err.message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   useEffect(() => {
     if (dateMode === 'CUSTOM_RANGE') {
       loadDailyLog({ startDate, endDate });
@@ -104,10 +174,11 @@ export default function DailyReportsPage({ onOpenTraceDrawer }) {
     setLoading(true);
     try {
       let queryParams = {};
-      if (params.startDate && params.endDate) {
+      const targetDate = typeof params === 'string' ? params : params?.date;
+      if (params && params.startDate && params.endDate) {
         queryParams = { startDate: params.startDate, endDate: params.endDate };
-      } else if (params.date) {
-        queryParams = { date: params.date };
+      } else if (targetDate) {
+        queryParams = { date: targetDate };
       } else if (dateMode === 'CUSTOM_RANGE') {
         queryParams = { startDate, endDate };
       } else {
@@ -207,6 +278,8 @@ export default function DailyReportsPage({ onOpenTraceDrawer }) {
       setShowDeleteAllModal(false);
       setConfirmDeleteText('');
       setSelectedIds(new Set());
+      setSelectedDate(todayStr);
+      setDateMode('TODAY');
       setStatusMessage({ type: 'success', text: res.message || 'All daily installation records cleared successfully.' });
       await loadDailyLog(todayStr);
     } catch (err) {
@@ -351,9 +424,71 @@ export default function DailyReportsPage({ onOpenTraceDrawer }) {
             <Trash2 className="w-3.5 h-3.5 text-rose-600" />
             <span>Delete Date ({records.length})</span>
           </button>
+
+          {/* Clear All Installations Button */}
+          <button
+            onClick={() => setShowDeleteAllModal(true)}
+            className="px-3 py-2 bg-red-600/10 hover:bg-red-600 text-red-600 hover:text-white border border-red-300 text-xs font-bold rounded-xl shadow-2xs flex items-center gap-1.5 transition-colors cursor-pointer"
+            title="Wipe and clear all daily installation records across the system"
+          >
+            <ShieldAlert className="w-3.5 h-3.5" />
+            <span>Clear All</span>
+          </button>
         </div>
       </div>
 
+      {/* Main View Mode Selector Ribbon */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white border border-slate-200 rounded-2xl p-2 shadow-2xs">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setViewTab('DAILY')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
+              viewTab === 'DAILY'
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <Calendar className="w-4 h-4 text-emerald-400" />
+            <span>📅 Daily Installation Ledger</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setViewTab('MONTHLY');
+              if (!monthlyData) loadMonthlyData(selectedMonth);
+            }}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 cursor-pointer ${
+              viewTab === 'MONTHLY'
+                ? 'bg-emerald-600 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+            }`}
+          >
+            <Building2 className="w-4 h-4 text-emerald-100" />
+            <span>📆 Monthly & Dealers Matrix</span>
+            <span className="px-1.5 py-0.5 text-[10px] rounded-full bg-white/20 font-mono font-bold">
+              {monthlyData?.months?.length || '10'} Months
+            </span>
+          </button>
+        </div>
+
+        {viewTab === 'MONTHLY' && (
+          <div className="flex items-center gap-2">
+            <button
+              onClick={handleExportMonthlyExcel}
+              disabled={exporting || monthlyLoading}
+              className="px-3.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold rounded-xl shadow-2xs flex items-center gap-1.5 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {exporting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />}
+              <span>Export Monthly Excel (.xlsx)</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {viewTab === 'DAILY' ? (
+        <>
       {/* Date Navigation & Selector Ribbon */}
       <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-4">
         {/* Quick Date Mode Switcher */}
@@ -441,10 +576,15 @@ export default function DailyReportsPage({ onOpenTraceDrawer }) {
                 type="date"
                 value={selectedDate}
                 onChange={(e) => {
-                  setSelectedDate(e.target.value);
-                  setStartDate(e.target.value);
-                  setEndDate(e.target.value);
-                  if (e.target.value !== todayStr) {
+                  const val = e.target.value;
+                  setSelectedDate(val);
+                  setStartDate(val);
+                  setEndDate(val);
+                  if (val === todayStr) {
+                    setDateMode('TODAY');
+                  } else if (val === yesterdayStr) {
+                    setDateMode('YESTERDAY');
+                  } else {
                     setDateMode('SINGLE_DATE');
                   }
                 }}
@@ -809,22 +949,26 @@ export default function DailyReportsPage({ onOpenTraceDrawer }) {
                       {/* Customer Actions & Delete */}
                       <td className="py-3 px-3.5 text-right sticky right-0 bg-white border-l border-slate-100">
                         <div className="flex items-center justify-end gap-1.5">
-                          {inst.customer_contact && inst.customer_contact !== '9999999999' && (
-                            <a
-                              href={buildPaymentQrWhatsAppMessage(inst.customer_contact, {
-                                customer_name: inst.customer_name,
-                                vehicle_number: inst.vehicle_number,
-                                imei_number: inst.imei_number,
-                                amount: inst.sale_price || 0
-                              })}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-colors"
-                            >
-                              <Send className="w-3 h-3" />
-                              <span>WhatsApp</span>
-                            </a>
-                          )}
+                          {inst.customer_contact && inst.customer_contact !== '9999999999' && (() => {
+                            const waPay = buildPaymentQrWhatsAppMessage({
+                              phone: inst.customer_contact,
+                              customerName: inst.customer_name,
+                              vehicleNumber: inst.vehicle_number,
+                              imei: inst.imei_number,
+                              amount: inst.sale_price || 0
+                            });
+                            return (
+                              <a
+                                href={waPay?.url || '#'}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-colors"
+                              >
+                                <Send className="w-3 h-3" />
+                                <span>WhatsApp</span>
+                              </a>
+                            );
+                          })()}
                           <button
                             onClick={() => {
                               setPaymentQrData(inst);
@@ -852,6 +996,385 @@ export default function DailyReportsPage({ onOpenTraceDrawer }) {
           </div>
         )}
       </div>
+      </>
+      ) : (
+        /* ======================================================== */
+        /* 📆 MONTHLY INSTALLATIONS & DEALERS FINANCIAL MATRIX VIEW */
+        /* ======================================================== */
+        <div className="space-y-4 animate-fadeIn">
+          {/* Month Selector Pills Ribbon */}
+          <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                  <Calendar className="w-4 h-4 text-emerald-600" />
+                  Select Installation Month
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Switch between months to compare installation counts, dealer performance, and payment collections
+                </p>
+              </div>
+
+              {monthlyData?.months?.length > 0 && (
+                <div className="text-xs font-semibold text-slate-500 bg-slate-100 px-3 py-1 rounded-xl">
+                  <span>Available Months: </span>
+                  <strong className="font-bold text-slate-900">{monthlyData.months.length}</strong>
+                </div>
+              )}
+            </div>
+
+            {/* Horizontal Scrollable Months Bar */}
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 pt-0.5">
+              {monthlyData?.months?.map(m => {
+                const isActive = (selectedMonth || monthlyData.selected_month) === m.month;
+                return (
+                  <button
+                    key={m.month}
+                    type="button"
+                    onClick={() => setSelectedMonth(m.month)}
+                    className={`px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all flex items-center gap-2 cursor-pointer shrink-0 ${
+                      isActive
+                        ? 'bg-emerald-600 text-white shadow-xs ring-2 ring-emerald-300'
+                        : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200'
+                    }`}
+                  >
+                    <span>{m.month_label}</span>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+                      isActive ? 'bg-white text-emerald-800' : 'bg-slate-200 text-slate-700'
+                    }`}>
+                      {m.total_installed} Installed
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {monthlyLoading ? (
+            <div className="p-16 text-center text-xs text-slate-500 flex items-center justify-center gap-2 bg-white rounded-2xl border border-slate-200 shadow-2xs">
+              <RefreshCw className="w-5 h-5 animate-spin text-emerald-600" />
+              <span>Calculating monthly dealer installations & payment analytics...</span>
+            </div>
+          ) : !monthlyData || !monthlyData.dealers ? (
+            <div className="p-16 text-center text-xs text-slate-400 bg-white rounded-2xl border border-slate-200 shadow-2xs">
+              No monthly installation data found.
+            </div>
+          ) : (
+            <>
+              {/* Selected Month KPI Summary Cards */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                {/* Total Installed Units */}
+                <div className="p-4 rounded-2xl bg-slate-900 text-white border border-slate-900 shadow-sm">
+                  <div className="flex items-center justify-between text-slate-400 text-[11px] font-bold uppercase tracking-wider">
+                    <span>Installed in Month</span>
+                    <Car className="w-4 h-4 text-emerald-400" />
+                  </div>
+                  <div className="text-3xl font-black font-mono mt-1 text-white">
+                    {monthlyData.summary.total_installed || 0}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-1 flex items-center gap-1">
+                    <span className="text-emerald-400 font-semibold">{monthlyData.summary.dealers_count || 0}</span>
+                    <span>active dealers fitted units in {monthlyData.month_label}</span>
+                  </div>
+                </div>
+
+                {/* Total Month Billed Revenue */}
+                <div className="p-4 rounded-2xl bg-white text-slate-800 border border-slate-200 shadow-2xs">
+                  <div className="flex items-center justify-between text-slate-500 text-[11px] font-bold uppercase tracking-wider">
+                    <span>Total Billed Amount</span>
+                    <DollarSign className="w-4 h-4 text-purple-600" />
+                  </div>
+                  <div className="text-2xl font-black font-mono mt-1 text-purple-900">
+                    ₹{Math.round(monthlyData.summary.total_revenue || 0).toLocaleString('en-IN')}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-1">
+                    Across {monthlyData.summary.total_installed} fitted GPS units
+                  </div>
+                </div>
+
+                {/* Amount Paid / Collected */}
+                <div className="p-4 rounded-2xl bg-emerald-50 text-emerald-950 border border-emerald-200 shadow-2xs">
+                  <div className="flex items-center justify-between text-emerald-700 text-[11px] font-bold uppercase tracking-wider">
+                    <span>Collected (Paid)</span>
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  </div>
+                  <div className="text-2xl font-black font-mono mt-1 text-emerald-700">
+                    ₹{Math.round(monthlyData.summary.total_paid || 0).toLocaleString('en-IN')}
+                  </div>
+                  <div className="text-[10px] text-emerald-800/80 mt-1 font-semibold flex items-center gap-1.5">
+                    <span className="px-1.5 py-0.2 rounded bg-emerald-200 text-emerald-900 font-bold">
+                      {monthlyData.summary.collection_rate || 0}% Collected
+                    </span>
+                    <span>({monthlyData.summary.paid_count || 0} units paid)</span>
+                  </div>
+                </div>
+
+                {/* Amount Pending / Due */}
+                <div className="p-4 rounded-2xl bg-rose-50 text-rose-950 border border-rose-200 shadow-2xs">
+                  <div className="flex items-center justify-between text-rose-700 text-[11px] font-bold uppercase tracking-wider">
+                    <span>Pending Due Amount</span>
+                    <AlertCircle className="w-4 h-4 text-rose-600" />
+                  </div>
+                  <div className="text-2xl font-black font-mono mt-1 text-rose-700">
+                    ₹{Math.round(monthlyData.summary.total_pending || 0).toLocaleString('en-IN')}
+                  </div>
+                  <div className="text-[10px] text-rose-800/80 mt-1 font-semibold">
+                    {monthlyData.summary.pending_count || 0} units awaiting full payment
+                  </div>
+                </div>
+              </div>
+
+              {/* Monthly Dealers Toolbar & Search */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <div className="p-2 bg-amber-50 text-amber-700 rounded-xl border border-amber-200">
+                    <Building2 className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-bold text-slate-800">
+                      Dealer Installation & Financial Matrix — {monthlyData.month_label}
+                    </h4>
+                    <p className="text-[11px] text-slate-400">
+                      Showing {filteredMonthlyDealers.length} dealers sorted by units installed
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <div className="relative w-full sm:w-64">
+                    <Search className="w-4 h-4 absolute left-3 top-2.5 text-slate-400" />
+                    <input
+                      type="text"
+                      placeholder="Search dealer / partner name..."
+                      value={monthlySearch}
+                      onChange={(e) => setMonthlySearch(e.target.value)}
+                      className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-3 py-1.5 text-xs text-slate-800 focus:outline-hidden focus:border-emerald-500 font-medium"
+                    />
+                  </div>
+
+                  <button
+                    onClick={handleExportMonthlyExcel}
+                    disabled={exporting}
+                    className="px-3.5 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-bold rounded-xl shadow-2xs flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 disabled:opacity-50"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Download Excel</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Dealers Monthly Table */}
+              <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
+                {filteredMonthlyDealers.length === 0 ? (
+                  <div className="p-12 text-center text-xs text-slate-400">
+                    No dealers match the search "{monthlySearch}" in {monthlyData.month_label}.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs whitespace-nowrap">
+                      <thead className="bg-slate-50 text-slate-700 border-b border-slate-200 font-bold uppercase text-[10px] tracking-wider">
+                        <tr>
+                          <th className="py-3 px-3 w-10 text-center">#</th>
+                          <th className="py-3 px-4">Dealer / Channel Partner</th>
+                          <th className="py-3 px-4 text-center bg-emerald-50/60 text-emerald-900 border-l border-r border-emerald-100">
+                            Units Installed
+                          </th>
+                          <th className="py-3 px-4">Categories Fitted</th>
+                          <th className="py-3 px-4 text-right">Total Billed</th>
+                          <th className="py-3 px-4 text-right text-emerald-700">Amount Paid</th>
+                          <th className="py-3 px-4 text-right text-rose-700">Pending Due</th>
+                          <th className="py-3 px-4 text-center">Collection Status</th>
+                          <th className="py-3 px-4 text-right sticky right-0 bg-slate-50 border-l border-slate-200">
+                            Actions
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {filteredMonthlyDealers.map((dealer, idx) => {
+                          const isExpanded = expandedDealer === dealer.dealer_name;
+                          const hasDue = dealer.total_pending > 0;
+                          const collRate = dealer.collection_rate || 0;
+
+                          return (
+                            <React.Fragment key={dealer.dealer_name || idx}>
+                              <tr className="hover:bg-slate-50/80 transition-colors">
+                                <td className="py-3 px-3 text-center text-slate-400 font-mono text-[11px]">
+                                  {idx + 1}
+                                </td>
+
+                                <td className="py-3 px-4">
+                                  <div className="flex items-center gap-2">
+                                    <div className="w-7 h-7 rounded-lg bg-amber-50 text-amber-700 border border-amber-200 flex items-center justify-center shrink-0">
+                                      <Building2 className="w-3.5 h-3.5" />
+                                    </div>
+                                    <div>
+                                      <div className="font-bold text-slate-900">{dealer.dealer_name}</div>
+                                      <div className="text-[10px] text-slate-400 font-mono">
+                                        {dealer.vehicles?.length || 0} linked installations
+                                      </div>
+                                    </div>
+                                  </div>
+                                </td>
+
+                                <td className="py-3 px-4 text-center bg-emerald-50/30 border-l border-r border-emerald-100 font-mono">
+                                  <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                                    {dealer.installed_count} Units
+                                  </span>
+                                </td>
+
+                                <td className="py-3 px-4">
+                                  <div className="flex flex-wrap items-center gap-1 max-w-xs">
+                                    {Object.entries(dealer.categories || {}).map(([catName, cCount]) => (
+                                      <span
+                                        key={catName}
+                                        className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200"
+                                      >
+                                        {catName}: <strong className="font-mono">{cCount}</strong>
+                                      </span>
+                                    ))}
+                                  </div>
+                                </td>
+
+                                <td className="py-3 px-4 text-right font-mono font-bold text-slate-800">
+                                  ₹{Math.round(dealer.total_revenue).toLocaleString('en-IN')}
+                                </td>
+
+                                <td className="py-3 px-4 text-right font-mono font-bold text-emerald-700">
+                                  ₹{Math.round(dealer.total_paid).toLocaleString('en-IN')}
+                                </td>
+
+                                <td className="py-3 px-4 text-right font-mono font-bold">
+                                  {hasDue ? (
+                                    <span className="text-rose-600 bg-rose-50 px-2 py-0.5 rounded-md border border-rose-200">
+                                      ₹{Math.round(dealer.total_pending).toLocaleString('en-IN')}
+                                    </span>
+                                  ) : (
+                                    <span className="text-emerald-600 font-medium text-[11px]">₹0 (Cleared)</span>
+                                  )}
+                                </td>
+
+                                <td className="py-3 px-4 text-center">
+                                  <div className="flex flex-col items-center gap-1">
+                                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                      collRate === 100
+                                        ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                        : collRate > 0
+                                        ? 'bg-amber-100 text-amber-900 border border-amber-200'
+                                        : 'bg-red-100 text-red-800 border border-red-200'
+                                    }`}>
+                                      {collRate === 100 ? 'PAID' : collRate > 0 ? `PARTIAL (${collRate}%)` : 'PENDING'}
+                                    </span>
+                                    <div className="w-16 bg-slate-100 rounded-full h-1.5 overflow-hidden">
+                                      <div
+                                        className={`h-full rounded-full ${collRate === 100 ? 'bg-emerald-500' : collRate > 0 ? 'bg-amber-500' : 'bg-red-400'}`}
+                                        style={{ width: `${collRate}%` }}
+                                      />
+                                    </div>
+                                  </div>
+                                </td>
+
+                                <td className="py-3 px-4 text-right sticky right-0 bg-white border-l border-slate-100">
+                                  <div className="flex items-center justify-end gap-1.5">
+                                    {hasDue && (
+                                      <a
+                                        href={buildPaymentDueReminderWhatsAppMessage({
+                                          phone: '',
+                                          customerName: dealer.dealer_name,
+                                          vehicleNumber: `${dealer.installed_count} Vehicles (${monthlyData.month_label})`,
+                                          amount: dealer.total_pending,
+                                          vehicles: dealer.vehicles || []
+                                        }).url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-[11px] font-bold flex items-center gap-1 transition-colors"
+                                        title={`Send Payment Reminder to ${dealer.dealer_name}`}
+                                      >
+                                        <Send className="w-3 h-3" />
+                                        <span>Reminder</span>
+                                      </a>
+                                    )}
+
+                                    <button
+                                      onClick={() => setExpandedDealer(isExpanded ? null : dealer.dealer_name)}
+                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition-colors flex items-center gap-1 cursor-pointer ${
+                                        isExpanded
+                                          ? 'bg-slate-900 text-white border-slate-900'
+                                          : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
+                                      }`}
+                                      title="Show vehicle list fitted by this dealer"
+                                    >
+                                      <span>Vehicles ({dealer.vehicles?.length || 0})</span>
+                                      {isExpanded ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+
+                              {/* Expandable Vehicles Row */}
+                              {isExpanded && (
+                                <tr className="bg-slate-50/90 border-b border-slate-200 animate-fadeIn">
+                                  <td colSpan={9} className="p-4">
+                                    <div className="bg-white rounded-xl border border-slate-200 p-3 shadow-2xs space-y-2">
+                                      <div className="flex items-center justify-between text-xs font-bold text-slate-700 border-b border-slate-100 pb-2">
+                                        <span className="flex items-center gap-1.5">
+                                          <Car className="w-4 h-4 text-emerald-600" />
+                                          Vehicles installed by {dealer.dealer_name} in {monthlyData.month_label} ({dealer.vehicles?.length || 0})
+                                        </span>
+                                        <button
+                                          onClick={() => setExpandedDealer(null)}
+                                          className="text-[11px] text-slate-400 hover:text-slate-600 cursor-pointer"
+                                        >
+                                          Close
+                                        </button>
+                                      </div>
+
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-1 max-h-60 overflow-y-auto">
+                                        {dealer.vehicles?.map((v, vIdx) => (
+                                          <div
+                                            key={v.id || vIdx}
+                                            className="p-2.5 rounded-lg border border-slate-200 bg-slate-50/50 flex items-center justify-between text-xs"
+                                          >
+                                            <div className="space-y-0.5">
+                                              <div className="font-mono font-bold text-amber-800 flex items-center gap-1">
+                                                <Car className="w-3 h-3 text-amber-600" />
+                                                <span>{v.vehicle_number}</span>
+                                              </div>
+                                              <div className="font-mono text-[10px] text-blue-600">{v.imei_number}</div>
+                                              {v.customer_name && v.customer_name !== 'Customer' && (
+                                                <div className="text-[10px] text-slate-600 font-medium">{v.customer_name}</div>
+                                              )}
+                                            </div>
+                                            <div className="text-right space-y-0.5">
+                                              <div className="font-mono font-bold text-slate-800">
+                                                ₹{Number(v.sale_price || 0).toLocaleString('en-IN')}
+                                              </div>
+                                              <span className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${
+                                                v.payment_status === 'RECEIVED'
+                                                  ? 'bg-emerald-100 text-emerald-800'
+                                                  : 'bg-red-100 text-red-800'
+                                              }`}>
+                                                {v.payment_status || 'PENDING'}
+                                              </span>
+                                            </div>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      )}
 
       {/* MODAL 1: Delete Particular Date Confirmation */}
       {showDeleteDateModal && (
@@ -1064,8 +1587,11 @@ export default function DailyReportsPage({ onOpenTraceDrawer }) {
         onClose={() => setShowUploadModal(false)}
         initialDate={selectedDate}
         onUploadSuccess={(uploadedDate) => {
-          if (uploadedDate && dateMode === 'TODAY' && uploadedDate !== selectedDate) {
+          if (uploadedDate && uploadedDate !== selectedDate) {
             setSelectedDate(uploadedDate);
+            setStartDate(uploadedDate);
+            setEndDate(uploadedDate);
+            setDateMode(uploadedDate === todayStr ? 'TODAY' : uploadedDate === yesterdayStr ? 'YESTERDAY' : 'SINGLE_DATE');
           } else if (dateMode === 'CUSTOM_RANGE') {
             loadDailyLog({ startDate, endDate });
           } else {
@@ -1077,11 +1603,20 @@ export default function DailyReportsPage({ onOpenTraceDrawer }) {
       {/* Bulk Payment Excel Reconciliation Modal */}
       <BulkPaymentUploadModal
         isOpen={showPaymentUploadModal}
-        onClose={() => setShowPaymentUploadModal(false)}
-        onUploadSuccess={() => {
+        onClose={() => {
           setShowPaymentUploadModal(false);
-          setStatusMessage('🎉 Bulk payments successfully reconciled and applied to ledger!');
-          setTimeout(() => setStatusMessage(null), 5000);
+          if (dateMode === 'CUSTOM_RANGE') {
+            loadDailyLog({ startDate, endDate });
+          } else {
+            loadDailyLog({ date: selectedDate });
+          }
+        }}
+        onUploadSuccess={(res) => {
+          setStatusMessage({
+            type: 'success',
+            text: res?.message || '🎉 Bulk payments successfully reconciled and applied to ledger!'
+          });
+          setTimeout(() => setStatusMessage(null), 6000);
           if (dateMode === 'CUSTOM_RANGE') {
             loadDailyLog({ startDate, endDate });
           } else {
@@ -1095,7 +1630,13 @@ export default function DailyReportsPage({ onOpenTraceDrawer }) {
         isOpen={isPaymentQrOpen}
         onClose={() => setIsPaymentQrOpen(false)}
         paymentData={paymentQrData}
-        onPaymentUpdated={() => loadDailyLog(selectedDate)}
+        onPaymentUpdated={() => {
+          if (dateMode === 'CUSTOM_RANGE') {
+            loadDailyLog({ startDate, endDate });
+          } else {
+            loadDailyLog({ date: selectedDate });
+          }
+        }}
       />
 
       {/* Dealers Installation Matrix Modal */}
