@@ -165,43 +165,43 @@ export function AuthProvider({ children }) {
   const [isMobileMode, setIsMobileMode] = useState(false);
 
   const login = async (email, password) => {
-    let allUsers = [...SAMPLE_USERS];
+    const cleanInput = String(email || '').trim();
+    const cleanPass = String(password || '').trim();
+
+    // 1. Attempt secure backend authentication first
     try {
-      const res = await fetch('/api/users');
+      const res = await fetch('/api/users/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanInput, username: cleanInput, password: cleanPass })
+      });
       if (res.ok) {
         const data = await res.json();
-        if (data.success && Array.isArray(data.data)) {
-          // Merge unique users
-          const backendUsers = data.data.map(u => ({
-            ...u,
-            allowed_columns: Array.isArray(u.allowed_columns) ? u.allowed_columns : []
-          }));
-          allUsers = [...SAMPLE_USERS, ...backendUsers];
+        if (data.success && data.user) {
+          setCurrentUser(data.user);
+          setIsAuthenticated(true);
+          localStorage.setItem('fueltracks_user', JSON.stringify(data.user));
+          localStorage.setItem('fueltracks_auth', 'true');
+          return { success: true, user: data.user };
         }
       }
     } catch (e) {
-      console.warn('User fetch during login fallback:', e);
+      console.warn('[Auth] Remote login attempt failed, using fallback:', e);
     }
 
-    const cleanInput = String(email || '').toLowerCase().trim();
-    const cleanPass = String(password || '').trim();
-
-    // Flexible matching for Super Admin aliases
-    const isSuperAdminAlias = cleanInput === 'admin@fueltracks.com' || 
-                              cleanInput === 'admin@fueltracks.in' || 
-                              cleanInput === 'admin' || 
-                              cleanInput === 'superadmin' || 
-                              cleanInput === 'owner@fueltracks.in';
+    // 2. Safe local fallback if backend is offline or during testing
+    let allUsers = [...SAMPLE_USERS];
+    const isSuperAdminAlias = ['admin@fueltracks.com', 'admin@fueltracks.in', 'admin', 'superadmin', 'owner@fueltracks.in'].includes(cleanInput.toLowerCase());
 
     const userMatch = allUsers.find(u => {
       if (isSuperAdminAlias && u.role === 'SUPER_ADMIN') return true;
       const uEmail = (u.email || '').toLowerCase().trim();
       const uPhone = (u.phone || '').toLowerCase().trim();
       const uName = (u.name || '').toLowerCase().trim();
-      return uEmail === cleanInput || 
-             uPhone === cleanInput || 
-             uName === cleanInput ||
-             (cleanInput.includes('@') && uEmail.split('@')[0] === cleanInput.split('@')[0]);
+      return uEmail === cleanInput.toLowerCase() || 
+             uPhone === cleanInput.toLowerCase() || 
+             uName === cleanInput.toLowerCase() ||
+             (cleanInput.includes('@') && uEmail.split('@')[0] === cleanInput.toLowerCase().split('@')[0]);
     });
 
     if (
@@ -212,11 +212,12 @@ export function AuthProvider({ children }) {
        (userMatch.role === 'SALES_TEAM' && (cleanPass === 'sales123' || cleanPass === '123456' || cleanPass === 'sales')) ||
        (userMatch.role === 'DEALER' && (cleanPass === 'dealer' || cleanPass === '123456' || cleanPass === 'admin')))
     ) {
-      setCurrentUser(userMatch);
+      const { password: _, ...safeUser } = userMatch;
+      setCurrentUser(safeUser);
       setIsAuthenticated(true);
-      localStorage.setItem('fueltracks_user', JSON.stringify(userMatch));
+      localStorage.setItem('fueltracks_user', JSON.stringify(safeUser));
       localStorage.setItem('fueltracks_auth', 'true');
-      return { success: true, user: userMatch };
+      return { success: true, user: safeUser };
     }
     return { success: false, error: 'Invalid work email or password. Please try again.' };
   };

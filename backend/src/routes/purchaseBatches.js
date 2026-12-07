@@ -269,10 +269,12 @@ router.post('/confirm', (req, res) => {
         INSERT INTO devices (
           imei_number, sim_number, device_type_id, purchase_batch_id, purchase_date,
           purchase_price, vendor_name, current_status, current_holder_type, current_holder_name,
+          vehicle_number, customer_name, customer_contact, certificate_date, stock_place_date,
           additional_attributes
         ) VALUES (
           ?, ?, ?, ?, ?,
           ?, ?, 'IN_WAREHOUSE', 'WAREHOUSE', 'Central Warehouse',
+          ?, ?, ?, ?, ?,
           ?
         )
       `);
@@ -281,6 +283,11 @@ router.post('/confirm', (req, res) => {
         UPDATE devices
         SET sim_number = COALESCE(?, sim_number),
             purchase_price = COALESCE(?, purchase_price),
+            vehicle_number = COALESCE(?, vehicle_number),
+            customer_name = COALESCE(?, customer_name),
+            customer_contact = COALESCE(?, customer_contact),
+            certificate_date = COALESCE(?, certificate_date),
+            stock_place_date = COALESCE(?, stock_place_date),
             additional_attributes = ?,
             updated_at = datetime('now')
         WHERE id = ?
@@ -325,6 +332,22 @@ router.post('/confirm', (req, res) => {
             }
           });
 
+          // Extract normalized operational attributes for high-speed indexing
+          const vehKey = Object.keys(extraAttrs).find(k => /vehicle|veh_no|reg_no/i.test(k));
+          const vehNo = vehKey && extraAttrs[vehKey] ? String(extraAttrs[vehKey]).trim() : null;
+
+          const custKey = Object.keys(extraAttrs).find(k => /customer.*name|name|certificate.*to/i.test(k));
+          const custName = custKey && extraAttrs[custKey] ? String(extraAttrs[custKey]).trim() : null;
+
+          const phoneKey = Object.keys(extraAttrs).find(k => /phone|contact|mobile/i.test(k));
+          const phone = phoneKey && extraAttrs[phoneKey] ? String(extraAttrs[phoneKey]).trim() : null;
+
+          const certKey = Object.keys(extraAttrs).find(k => /certificate.*date|issued.*date/i.test(k));
+          const certDate = certKey && extraAttrs[certKey] ? String(extraAttrs[certKey]).trim() : null;
+
+          const placeDateKey = Object.keys(extraAttrs).find(k => /stock.*place.*date|dispatch.*date|^stock.*date$/i.test(k.trim()));
+          const placeDate = placeDateKey && extraAttrs[placeDateKey] ? String(extraAttrs[placeDateKey]).trim() : null;
+
           const existingDev = getExistingDeviceStmt.get(imei);
 
           if (existingDev) {
@@ -340,6 +363,11 @@ router.post('/confirm', (req, res) => {
               updateDeviceStmt.run(
                 item.sim || null,
                 item.price ? parseFloat(item.price) : null,
+                vehNo,
+                custName,
+                phone,
+                certDate,
+                placeDate,
                 JSON.stringify(mergedAttrs),
                 existingDev.id
               );
@@ -367,6 +395,11 @@ router.post('/confirm', (req, res) => {
               purchase_date || new Date().toISOString().split('T')[0],
               item.price ? parseFloat(item.price) : null,
               vendor,
+              vehNo,
+              custName,
+              phone,
+              certDate,
+              placeDate,
               JSON.stringify(extraAttrs)
             );
 

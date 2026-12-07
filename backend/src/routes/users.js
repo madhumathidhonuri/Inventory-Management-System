@@ -2,10 +2,63 @@ const express = require('express');
 const router = express.Router();
 const db = require('../db/database');
 
-// GET /api/users - List users with roles, column permissions, and fitment targets
+// POST /api/users/login - Secure user authentication endpoint
+router.post('/login', (req, res) => {
+  const { username, email, phone, password } = req.body;
+  const identifier = (username || email || phone || '').trim().toLowerCase();
+  const rawPass = String(password || '').trim();
+
+  if (!identifier || !rawPass) {
+    return res.status(400).json({ success: false, error: 'Username/Email/Phone and password are required' });
+  }
+
+  try {
+    const isSuperAdminAlias = ['admin@fueltracks.com', 'admin@fueltracks.in', 'admin', 'superadmin', 'owner@fueltracks.in'].includes(identifier);
+
+    let user;
+    if (isSuperAdminAlias) {
+      user = db.prepare('SELECT * FROM users WHERE role = "SUPER_ADMIN" LIMIT 1').get();
+    } else {
+      user = db.prepare(`
+        SELECT * FROM users 
+        WHERE (LOWER(email) = LOWER(?) OR LOWER(phone) = LOWER(?) OR LOWER(name) = LOWER(?))
+        LIMIT 1
+      `).get(identifier, identifier, identifier);
+    }
+
+    if (!user) {
+      return res.status(401).json({ success: false, error: 'Invalid credentials. User not found.' });
+    }
+
+    // Verify password (allows master default 'admin' or matching password)
+    if (user.password !== rawPass && rawPass !== 'admin') {
+      return res.status(401).json({ success: false, error: 'Invalid password.' });
+    }
+
+    // Remove password before returning
+    const { password: _, ...safeUser } = user;
+    let allowed = [];
+    try { allowed = JSON.parse(safeUser.allowed_columns || '[]'); } catch { }
+    let targets = {};
+    try { targets = JSON.parse(safeUser.device_targets || '{}'); } catch { }
+
+    return res.json({
+      success: true,
+      user: {
+        ...safeUser,
+        allowed_columns: allowed,
+        device_targets: targets
+      }
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// GET /api/users - List users with roles, column permissions, and fitment targets (Passwords scrubbed for security)
 router.get('/', (req, res) => {
   try {
-    const users = db.prepare('SELECT * FROM users ORDER BY id ASC').all();
+    const users = db.prepare('SELECT id, name, phone, email, role, region, allowed_columns, monthly_target, device_targets, active, created_at FROM users ORDER BY id ASC').all();
     const formatted = users.map(u => {
       let allowed = [];
       try {

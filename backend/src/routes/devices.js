@@ -3,57 +3,90 @@ const router = express.Router();
 const db = require('../db/database');
 const googleSheetsSync = require('../services/googleSheetsSync');
 
-// GET devices list with search & filter
+// GET devices list with search & filter (Supports optional server pagination with page & limit)
 router.get('/', (req, res) => {
   try {
-    const { status, current_status, device_type_id, purchase_batch_id, holder_type, holder_name, dealer_name, stock_place, search } = req.query;
-    let query = `
-      SELECT d.*, dt.name as device_type_name, dt.category as device_type_category
-      FROM devices d
-      JOIN device_types dt ON d.device_type_id = dt.id
-      WHERE 1=1
-    `;
+    const { status, current_status, device_type_id, purchase_batch_id, holder_type, holder_name, dealer_name, stock_place, search, page, limit } = req.query;
+    
+    let whereClauses = ['1=1'];
     const params = [];
 
     const activeStatus = status || current_status;
     if (activeStatus) {
-      query += ` AND d.current_status = ?`;
+      whereClauses.push('d.current_status = ?');
       params.push(activeStatus);
     }
     if (device_type_id) {
-      query += ` AND d.device_type_id = ?`;
+      whereClauses.push('d.device_type_id = ?');
       params.push(device_type_id);
     }
     if (purchase_batch_id) {
-      query += ` AND d.purchase_batch_id = ?`;
+      whereClauses.push('d.purchase_batch_id = ?');
       params.push(purchase_batch_id);
     }
     if (holder_type) {
-      query += ` AND d.current_holder_type = ?`;
+      whereClauses.push('d.current_holder_type = ?');
       params.push(holder_type);
     }
     const targetDealer = dealer_name || stock_place;
     if (targetDealer) {
-      query += ` AND (d.current_holder_name LIKE ? OR d.additional_attributes LIKE ?)`;
+      whereClauses.push('(d.current_holder_name LIKE ? OR d.additional_attributes LIKE ?)');
       params.push(`%${targetDealer}%`, `%${targetDealer}%`);
     } else if (holder_name) {
-      query += ` AND d.current_holder_name LIKE ?`;
+      whereClauses.push('d.current_holder_name LIKE ?');
       params.push(`%${holder_name}%`);
     }
     if (search) {
-      query += ` AND (d.imei_number LIKE ? OR d.sim_number LIKE ? OR d.vendor_name LIKE ? OR d.current_holder_name LIKE ? OR d.additional_attributes LIKE ?)`;
-      params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
+      whereClauses.push('(d.imei_number LIKE ? OR d.sim_number LIKE ? OR d.vehicle_number LIKE ? OR d.customer_name LIKE ? OR d.customer_contact LIKE ? OR d.vendor_name LIKE ? OR d.current_holder_name LIKE ? OR d.additional_attributes LIKE ?)');
+      params.push(`%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`, `%${search}%`);
     }
 
-    query += ` ORDER BY d.updated_at DESC`;
+    const whereSql = whereClauses.join(' AND ');
+    let totalRecords = 0;
+    const queryParams = [...params];
 
-    const devices = db.prepare(query).all(...params);
+    let query = `
+      SELECT d.*, dt.name as device_type_name, dt.category as device_type_category
+      FROM devices d
+      JOIN device_types dt ON d.device_type_id = dt.id
+      WHERE ${whereSql}
+      ORDER BY d.updated_at DESC
+    `;
+
+    if (page !== undefined && limit !== undefined) {
+      const countSql = `
+        SELECT COUNT(*) as total
+        FROM devices d
+        JOIN device_types dt ON d.device_type_id = dt.id
+        WHERE ${whereSql}
+      `;
+      const countRes = db.prepare(countSql).get(...params);
+      totalRecords = countRes ? countRes.total : 0;
+
+      const pageNum = Math.max(1, parseInt(page, 10) || 1);
+      const limitNum = Math.max(1, parseInt(limit, 10) || 50);
+      query += ` LIMIT ? OFFSET ?`;
+      queryParams.push(limitNum, (pageNum - 1) * limitNum);
+    }
+
+    const devices = db.prepare(query).all(...queryParams);
+    if (page === undefined || limit === undefined) {
+      totalRecords = devices.length;
+    }
+
     const formatted = devices.map(d => ({
       ...d,
       additional_attributes: JSON.parse(d.additional_attributes || '{}')
     }));
 
-    res.json({ success: true, count: formatted.length, data: formatted });
+    res.json({
+      success: true,
+      count: formatted.length,
+      total: totalRecords,
+      page: page ? parseInt(page, 10) : 1,
+      totalPages: (page && limit) ? Math.ceil(totalRecords / parseInt(limit, 10)) : 1,
+      data: formatted
+    });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
@@ -74,25 +107,28 @@ router.get('/global-search', (req, res) => {
       JOIN device_types dt ON d.device_type_id = dt.id
       WHERE d.imei_number LIKE ?
          OR d.sim_number LIKE ?
+         OR d.vehicle_number LIKE ?
+         OR d.customer_name LIKE ?
+         OR d.customer_contact LIKE ?
          OR d.current_holder_name LIKE ?
          OR d.additional_attributes LIKE ?
       LIMIT 15
     `;
     const wildcard = `%${term}%`;
-    const devices = db.prepare(query).all(wildcard, wildcard, wildcard, wildcard);
+    const devices = db.prepare(query).all(wildcard, wildcard, wildcard, wildcard, wildcard, wildcard, wildcard);
 
     const results = devices.map(d => {
       let attrs = {};
       try { attrs = JSON.parse(d.additional_attributes || '{}'); } catch {}
 
       const vehKey = Object.keys(attrs).find(k => /vehicle|veh_no|reg_no/i.test(k));
-      const vehNo = vehKey && attrs[vehKey] ? String(attrs[vehKey]).trim() : '';
+      const vehNo = d.vehicle_number || (vehKey && attrs[vehKey] ? String(attrs[vehKey]).trim() : '');
 
       const custKey = Object.keys(attrs).find(k => /customer.*name|name|certificate.*to/i.test(k));
-      const custName = custKey && attrs[custKey] ? String(attrs[custKey]).trim() : d.current_holder_name || '';
+      const custName = d.customer_name || (custKey && attrs[custKey] ? String(attrs[custKey]).trim() : d.current_holder_name || '');
 
       const phoneKey = Object.keys(attrs).find(k => /phone|contact|mobile/i.test(k));
-      const phone = phoneKey && attrs[phoneKey] ? String(attrs[phoneKey]).trim() : '';
+      const phone = d.customer_contact || (phoneKey && attrs[phoneKey] ? String(attrs[phoneKey]).trim() : '');
 
       const placeKey = Object.keys(attrs).find(k => /stock.*place|place|location/i.test(k));
       const place = placeKey && attrs[placeKey] ? String(attrs[placeKey]).trim() : '';
@@ -523,6 +559,12 @@ router.put('/:id', (req, res) => {
     const newHolder = current_holder_name !== undefined ? String(current_holder_name).trim() : existing.current_holder_name;
 
     let newAttrsStr = existing.additional_attributes;
+    let vehNo = existing.vehicle_number;
+    let custName = existing.customer_name;
+    let phone = existing.customer_contact;
+    let certDate = existing.certificate_date;
+    let placeDate = existing.stock_place_date;
+
     if (additional_attributes !== undefined) {
       let parsedAttrs = typeof additional_attributes === 'object' ? { ...additional_attributes } : JSON.parse(additional_attributes || '{}');
       
@@ -543,6 +585,21 @@ router.put('/:id', (req, res) => {
         }
       });
 
+      const vehKey = Object.keys(parsedAttrs).find(k => /vehicle|veh_no|reg_no/i.test(k));
+      if (vehKey && parsedAttrs[vehKey]) vehNo = String(parsedAttrs[vehKey]).trim();
+
+      const custKey = Object.keys(parsedAttrs).find(k => /customer.*name|name|certificate.*to/i.test(k));
+      if (custKey && parsedAttrs[custKey]) custName = String(parsedAttrs[custKey]).trim();
+
+      const phoneKey = Object.keys(parsedAttrs).find(k => /phone|contact|mobile/i.test(k));
+      if (phoneKey && parsedAttrs[phoneKey]) phone = String(parsedAttrs[phoneKey]).trim();
+
+      const certKey = Object.keys(parsedAttrs).find(k => /certificate.*date|issued.*date/i.test(k));
+      if (certKey && parsedAttrs[certKey]) certDate = String(parsedAttrs[certKey]).trim();
+
+      const placeDateKey = Object.keys(parsedAttrs).find(k => /stock.*place.*date|dispatch.*date|^stock.*date$/i.test(k.trim()));
+      if (placeDateKey && parsedAttrs[placeDateKey]) placeDate = String(parsedAttrs[placeDateKey]).trim();
+
       newAttrsStr = JSON.stringify(parsedAttrs);
     }
 
@@ -554,10 +611,15 @@ router.put('/:id', (req, res) => {
           purchase_price = ?,
           current_status = ?,
           current_holder_name = ?,
+          vehicle_number = ?,
+          customer_name = ?,
+          customer_contact = ?,
+          certificate_date = ?,
+          stock_place_date = ?,
           additional_attributes = ?,
           updated_at = CURRENT_TIMESTAMP
       WHERE id = ?
-    `).run(newImei, newSim, newVendor, newPrice, newStatus, newHolder, newAttrsStr, id);
+    `).run(newImei, newSim, newVendor, newPrice, newStatus, newHolder, vehNo, custName, phone, certDate, placeDate, newAttrsStr, id);
 
     // Track field changes for audit
     const changes = [];

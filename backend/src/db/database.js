@@ -336,12 +336,27 @@ function initDatabase() {
   try { db.exec("ALTER TABLE dispatches ADD COLUMN receiver_phone TEXT;"); } catch (e) { }
   try { db.exec("ALTER TABLE dispatches ADD COLUMN transport_details TEXT;"); } catch (e) { }
 
+  // Normalized Core Device Columns for High-Speed Indexing & O(1) Lookups
+  try { db.exec("ALTER TABLE devices ADD COLUMN vehicle_number TEXT;"); } catch (e) { }
+  try { db.exec("ALTER TABLE devices ADD COLUMN customer_name TEXT;"); } catch (e) { }
+  try { db.exec("ALTER TABLE devices ADD COLUMN customer_contact TEXT;"); } catch (e) { }
+  try { db.exec("ALTER TABLE devices ADD COLUMN certificate_date TEXT;"); } catch (e) { }
+  try { db.exec("ALTER TABLE devices ADD COLUMN stock_place_date TEXT;"); } catch (e) { }
+
   try { db.exec("ALTER TABLE users ADD COLUMN password TEXT DEFAULT '123456';"); } catch (e) { }
   try { db.exec("ALTER TABLE users ADD COLUMN allowed_columns TEXT DEFAULT '[]';"); } catch (e) { }
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_holder_name ON devices(current_holder_name);"); } catch (e) { }
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_status ON devices(current_status);"); } catch (e) { }
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_imei ON devices(imei_number);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_sim ON devices(sim_number);"); } catch (e) { }
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_type_id ON devices(device_type_id);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_batch_id ON devices(purchase_batch_id);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_updated_at ON devices(updated_at);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_vendor ON devices(vendor_name);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_purchase_date ON devices(purchase_date);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_vehicle_no ON devices(vehicle_number);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_customer_contact ON devices(customer_contact);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_customer_name ON devices(customer_name);"); } catch (e) { }
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_dispatches_dealer ON dispatches(dealer_name);"); } catch (e) { }
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_rma_status ON devices(rma_status);"); } catch (e) { }
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_installations_date ON installations(installation_date);"); } catch (e) { }

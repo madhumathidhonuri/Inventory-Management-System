@@ -30,6 +30,8 @@ import {
   Layers,
   Zap,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   QrCode
 } from 'lucide-react';
 import { useAuth, canUserEditField } from '../context/AuthContext';
@@ -58,6 +60,8 @@ import ConsolidatedReminderModal from '../components/ConsolidatedReminderModal';
 import PaymentQrModal from '../components/PaymentQrModal';
 import RmaManagementModal from '../components/RmaManagementModal';
 import ImeiVerificationSheet from '../components/ImeiVerificationSheet';
+import InventoryBulkTransferModal from '../components/InventoryBulkTransferModal';
+import InventoryBulkAssignModal from '../components/InventoryBulkAssignModal';
 import { buildCustomerCredentialsWhatsAppMessage, buildPaymentDueReminderWhatsAppMessage, formatINR, formatDisplayCellValue } from '../utils/whatsapp';
 import { exportDevicesToExcel } from '../utils/excelExport';
 
@@ -104,11 +108,6 @@ export default function InventoryPage({ onOpenTraceDrawer, initialFilter, onClea
   // Multi-Select & Batch Stock Movement State
   const [selectedDeviceIds, setSelectedDeviceIds] = useState(new Set());
   const [isBulkTransferModalOpen, setIsBulkTransferModalOpen] = useState(false);
-  const [transferPlace, setTransferPlace] = useState('');
-  const [transferDate, setTransferDate] = useState(new Date().toISOString().split('T')[0]);
-  const [transferRemarks, setTransferRemarks] = useState('');
-  const [transferSubmitting, setTransferSubmitting] = useState(false);
-  const [transferSuccessMsg, setTransferSuccessMsg] = useState('');
 
   // Advanced Filter Dropdowns State
   const [stockPlaceFilter, setStockPlaceFilter] = useState('');
@@ -119,6 +118,10 @@ export default function InventoryPage({ onOpenTraceDrawer, initialFilter, onClea
   const [deploymentFilter, setDeploymentFilter] = useState('');
   const [activationFilter, setActivationFilter] = useState('');
   const [copiedImeisMsg, setCopiedImeisMsg] = useState('');
+
+  // Dynamic High-Performance Stock Pagination State
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50); // 25, 50, 100, 250, 'ALL'
 
   // Super Admin Team Edits & Activity Audit Log State
   const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
@@ -179,14 +182,6 @@ export default function InventoryPage({ onOpenTraceDrawer, initialFilter, onClea
 
   // Bulk Assign to Dealer Modal State
   const [isBulkAssignModalOpen, setIsBulkAssignModalOpen] = useState(false);
-  const [bulkAssignImeisText, setBulkAssignImeisText] = useState('');
-  const [bulkAssignDetectedModel, setBulkAssignDetectedModel] = useState('');
-  const [bulkAssignDeviceType, setBulkAssignDeviceType] = useState('');
-  const [bulkAssignStockPlace, setBulkAssignStockPlace] = useState('');
-  const [bulkAssignDate, setBulkAssignDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [bulkAssignRemarks, setBulkAssignRemarks] = useState('');
-  const [bulkAssignSubmitting, setBulkAssignSubmitting] = useState(false);
-  const [bulkAssignSuccessMsg, setBulkAssignSuccessMsg] = useState('');
 
   // Inline Editing Row State
   const [inlineEditId, setInlineEditId] = useState(null);
@@ -1120,6 +1115,38 @@ export default function InventoryPage({ onOpenTraceDrawer, initialFilter, onClea
     dealerFilter
   );
 
+  // Reset page when filters change
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [
+    search,
+    quickPreset,
+    stockPlaceFilter,
+    categoryFilter,
+    salesPersonFilter,
+    rtoFilter,
+    paymentFilter,
+    deploymentFilter,
+    activationFilter,
+    statusFilter,
+    typeFilter,
+    batchFilter,
+    dealerFilter,
+    agingFilter,
+    rmaFilter
+  ]);
+
+  const totalPages = pageSize === 'ALL'
+    ? 1
+    : Math.max(1, Math.ceil(filteredDevices.length / (Number(pageSize) || 50)));
+
+  const paginatedDevices = useMemo(() => {
+    if (pageSize === 'ALL') return filteredDevices;
+    const size = Number(pageSize) || 50;
+    const startIndex = (currentPage - 1) * size;
+    return filteredDevices.slice(startIndex, startIndex + size);
+  }, [filteredDevices, currentPage, pageSize]);
+
   // Multi-Select Handlers
   const handleToggleSelectAll = (checked) => {
     if (checked) {
@@ -1143,39 +1170,7 @@ export default function InventoryPage({ onOpenTraceDrawer, initialFilter, onClea
       alert('Please select at least one device');
       return;
     }
-    setTransferSuccessMsg('');
     setIsBulkTransferModalOpen(true);
-  };
-
-  const handleExecuteBulkTransfer = async (e) => {
-    e.preventDefault();
-    if (!transferPlace.trim()) {
-      alert('Please select or enter target Stock Place');
-      return;
-    }
-    setTransferSubmitting(true);
-    try {
-      const res = await bulkTransferDevices({
-        ids: Array.from(selectedDeviceIds),
-        stock_place: transferPlace.trim(),
-        stock_place_date: transferDate,
-        remarks: transferRemarks.trim(),
-        performed_by: user?.name || user?.role || 'Operations Team'
-      });
-      if (res.success) {
-        setTransferSuccessMsg(`Successfully transferred ${res.count} device(s) to ${transferPlace}!`);
-        setTimeout(() => {
-          setIsBulkTransferModalOpen(false);
-          setTransferSuccessMsg('');
-          setSelectedDeviceIds(new Set());
-          loadData();
-        }, 1500);
-      }
-    } catch (err) {
-      alert(err.message);
-    } finally {
-      setTransferSubmitting(false);
-    }
   };
 
   const handleCopySelectedImeis = () => {
@@ -1412,51 +1407,6 @@ export default function InventoryPage({ onOpenTraceDrawer, initialFilter, onClea
         sheet2Name: `${baseName.slice(0, 16)} - New Devices`
       }
     );
-  };
-
-  // Handle Bulk Dealer Allocation Submit
-  const handleBulkAssignSubmit = async (e) => {
-    e.preventDefault();
-    if (!bulkAssignStockPlace.trim()) {
-      alert('Please enter or select a Dealer / Stock Place');
-      return;
-    }
-    const imeis = bulkAssignImeisText
-      .split(/[\n,;\t\s]+/)
-      .map(t => t.trim().toUpperCase())
-      .filter(t => t.length >= 4);
-
-    if (imeis.length === 0) {
-      alert('Please enter at least one IMEI number');
-      return;
-    }
-
-    setBulkAssignSubmitting(true);
-    try {
-      const res = await bulkAssignDealer({
-        imeis,
-        stock_place: bulkAssignStockPlace.trim(),
-        stock_place_date: bulkAssignDate,
-        remarks: bulkAssignRemarks,
-        device_type_id: bulkAssignDeviceType.trim() || undefined,
-        performed_by: user?.username || 'Admin'
-      });
-      if (res.success) {
-        setBulkAssignSuccessMsg(`✅ ${res.message}`);
-        loadData();
-        loadDealersSummary();
-        setTimeout(() => {
-          setIsBulkAssignModalOpen(false);
-          setBulkAssignSuccessMsg('');
-          setBulkAssignImeisText('');
-          setBulkAssignDeviceType('');
-        }, 1300);
-      }
-    } catch (err) {
-      alert('Failed: ' + err.message);
-    } finally {
-      setBulkAssignSubmitting(false);
-    }
   };
 
   // Handle WhatsApp Quick Share
@@ -2147,7 +2097,8 @@ export default function InventoryPage({ onOpenTraceDrawer, initialFilter, onClea
             No inventory devices found matching the selected filter criteria.
           </div>
         ) : (
-          <div className="overflow-x-auto max-w-full">
+          <>
+            <div className="overflow-x-auto max-w-full">
             <table className="w-full text-left border-collapse text-xs whitespace-nowrap">
               <thead className="bg-slate-50 text-slate-700 border-b border-slate-200">
                 <tr>
@@ -2201,7 +2152,7 @@ export default function InventoryPage({ onOpenTraceDrawer, initialFilter, onClea
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredDevices.map((dev) => {
+                {paginatedDevices.map((dev) => {
                   const isInlineEditing = inlineEditId === dev.id;
                   const isRecentlyUpdated = highlightImeis.has(dev.imei_number);
                   const isSelected = selectedDeviceIds.has(dev.id);
@@ -2497,6 +2448,96 @@ export default function InventoryPage({ onOpenTraceDrawer, initialFilter, onClea
               </tbody>
             </table>
           </div>
+
+          {/* Modern Stock Pagination Bar */}
+          {filteredDevices.length > 0 && (
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 px-4 py-3 bg-white border-t border-slate-200 text-xs text-slate-600">
+              <div className="flex items-center gap-2">
+                <span>
+                  Showing{' '}
+                  <strong className="text-slate-900 font-mono font-bold">
+                    {pageSize === 'ALL' || filteredDevices.length === 0
+                      ? 1
+                      : (currentPage - 1) * (Number(pageSize) || 50) + 1}
+                  </strong>
+                  {' '}-{' '}
+                  <strong className="text-slate-900 font-mono font-bold">
+                    {pageSize === 'ALL'
+                      ? filteredDevices.length
+                      : Math.min(currentPage * (Number(pageSize) || 50), filteredDevices.length)}
+                  </strong>
+                  {' '}of{' '}
+                  <strong className="text-purple-700 font-mono font-bold">{filteredDevices.length}</strong> units
+                </span>
+
+                <div className="flex items-center gap-1.5 ml-3 pl-3 border-l border-slate-200">
+                  <span className="text-[11px] text-slate-500">Rows per page:</span>
+                  <select
+                    value={pageSize}
+                    onChange={(e) => {
+                      const val = e.target.value === 'ALL' ? 'ALL' : Number(e.target.value);
+                      setPageSize(val);
+                      setCurrentPage(1);
+                    }}
+                    className="bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold text-slate-800 focus:outline-none focus:border-purple-500 cursor-pointer"
+                  >
+                    <option value={25}>25</option>
+                    <option value={50}>50</option>
+                    <option value={100}>100</option>
+                    <option value={250}>250</option>
+                    <option value="ALL">All ({filteredDevices.length})</option>
+                  </select>
+                </div>
+              </div>
+
+              {pageSize !== 'ALL' && totalPages > 1 && (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={currentPage <= 1}
+                    onClick={() => setCurrentPage(1)}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed font-medium transition-colors cursor-pointer"
+                    title="First Page"
+                  >
+                    « First
+                  </button>
+                  <button
+                    type="button"
+                    disabled={currentPage <= 1}
+                    onClick={() => setCurrentPage(prev => Math.max(1, prev - 1))}
+                    className="p-1 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    title="Previous Page"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+
+                  <div className="px-3 py-1 font-mono font-semibold text-slate-800 bg-slate-50 rounded-lg border border-slate-200">
+                    Page <span className="text-purple-700 font-bold">{currentPage}</span> of <span>{totalPages}</span>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={currentPage >= totalPages}
+                    onClick={() => setCurrentPage(prev => Math.min(totalPages, prev + 1))}
+                    className="p-1 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                    title="Next Page"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={currentPage >= totalPages}
+                    onClick={() => setCurrentPage(totalPages)}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed font-medium transition-colors cursor-pointer"
+                    title="Last Page"
+                  >
+                    Last »
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          </>
         )}
       </div>
       </>
@@ -3293,203 +3334,17 @@ export default function InventoryPage({ onOpenTraceDrawer, initialFilter, onClea
       )}
 
       {/* Bulk Dispatch & Assign to Dealer Modal */}
-      {isBulkAssignModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-3xl w-full max-w-lg p-6 space-y-4 shadow-2xl animate-in zoom-in-95 duration-150">
-            
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2 text-indigo-700 font-bold text-base">
-                <Truck className="w-5 h-5 text-indigo-600" />
-                <span>Bulk Dispatch to Dealer / Branch</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsBulkAssignModalOpen(false)}
-                className="p-1 text-slate-400 hover:text-slate-600 rounded-lg"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {bulkAssignSuccessMsg ? (
-              <div className="p-5 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-sm font-bold text-center space-y-2 animate-in zoom-in-95">
-                <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
-                <div>{bulkAssignSuccessMsg}</div>
-                <p className="text-xs font-normal text-emerald-700">Stock place & movement logs updated successfully.</p>
-              </div>
-            ) : (
-              <form onSubmit={handleBulkAssignSubmit} className="space-y-3.5">
-                <p className="text-xs text-slate-500">
-                  Enter or paste device IMEIs to update their <strong>Stock Place</strong>, <strong>Stock Place Date</strong>, and <strong>Dealer Status</strong> in one click.
-                </p>
-
-                {/* IMEIs Input */}
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-700 flex items-center justify-between">
-                    <span>Device IMEIs (one per line, comma or space separated) *</span>
-                    <span className="text-[11px] font-normal text-slate-400">
-                      {bulkAssignImeisText.split(/[\n,;\t\s]+/).filter(t => t.trim().length >= 4).length} IMEIs detected
-                    </span>
-                  </label>
-                  <textarea
-                    rows={4}
-                    required
-                    placeholder="864920050019101&#10;864920050019102&#10;864920050019103..."
-                    value={bulkAssignImeisText}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setBulkAssignImeisText(val);
-                      const tokens = val.split(/[\n,;\t\s]+/).map(t => t.trim().toUpperCase()).filter(t => t.length >= 4);
-                      if (tokens.length > 0) {
-                        detectDevicesByImeis(tokens.slice(0, 10)).then(res => {
-                          if (res.success && res.detected_type_name) {
-                            setBulkAssignDetectedModel(res.detected_type_name);
-                            setBulkAssignDeviceType(prev => (!prev ? res.detected_type_name : prev));
-                          }
-                        }).catch(() => {});
-                      } else {
-                        setBulkAssignDetectedModel('');
-                      }
-                    }}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs font-mono text-slate-800 focus:outline-none focus:border-indigo-500 focus:bg-white"
-                  />
-                </div>
-
-                {/* Device Type / Model (Typeable input with datalist & quick presets) */}
-                <div className="space-y-2 p-3 bg-slate-50 border border-slate-200 rounded-2xl">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 text-indigo-600" /> Device Model / Type
-                    </label>
-                    {bulkAssignDetectedModel && (
-                      <button
-                        type="button"
-                        onClick={() => setBulkAssignDeviceType(bulkAssignDetectedModel)}
-                        className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-100 hover:bg-indigo-200 text-indigo-800 border border-indigo-200 transition-colors cursor-pointer flex items-center gap-1"
-                        title="Click to apply auto-detected model"
-                      >
-                        <span>Detected: <strong>{bulkAssignDetectedModel}</strong></span>
-                        <span className="text-[9px] bg-indigo-600 text-white px-1 rounded">Apply</span>
-                      </button>
-                    )}
-                  </div>
-
-                  <input
-                    type="text"
-                    list="inventory-device-types-datalist"
-                    placeholder="Type or select Device Model (e.g. VAMOSYS, TRACKNOW, VOLTY, AIS 140...)"
-                    value={bulkAssignDeviceType}
-                    onChange={(e) => setBulkAssignDeviceType(e.target.value)}
-                    className="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-900 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
-                  />
-                  <datalist id="inventory-device-types-datalist">
-                    {deviceTypes.map(dt => (
-                      <option key={dt.id} value={dt.name}>
-                        {dt.name} ({dt.category || 'GPS Tracker'})
-                      </option>
-                    ))}
-                  </datalist>
-
-                  {deviceTypes.length > 0 && (
-                    <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                      <span className="text-[10px] text-slate-400 font-medium">Quick select:</span>
-                      {deviceTypes.slice(0, 6).map(dt => {
-                        const isSelected = bulkAssignDeviceType.trim().toLowerCase() === dt.name.toLowerCase();
-                        return (
-                          <button
-                            key={dt.id}
-                            type="button"
-                            onClick={() => setBulkAssignDeviceType(dt.name)}
-                            className={`px-2 py-0.5 rounded-lg text-[10px] font-semibold border transition-all cursor-pointer ${
-                              isSelected
-                                ? 'bg-indigo-600 text-white border-indigo-600 shadow-2xs font-bold'
-                                : 'bg-white text-slate-600 border-slate-200 hover:border-indigo-300 hover:text-indigo-600'
-                            }`}
-                          >
-                            {dt.name}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                {/* Dealer / Stock Place Name */}
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                    <Building className="w-3.5 h-3.5 text-indigo-600" /> Dealer / Stock Place Name *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    list="inventory-known-places-list"
-                    placeholder="e.g. VIJAYAWADA - RAMESH, HYDERABAD HUB..."
-                    value={bulkAssignStockPlace}
-                    onChange={(e) => setBulkAssignStockPlace(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-semibold text-slate-900 focus:outline-none focus:border-indigo-500 focus:bg-white"
-                  />
-                  <datalist id="inventory-known-places-list">
-                    {dealersSummary.map((d, i) => (
-                      <option key={i} value={d.stock_place} />
-                    ))}
-                  </datalist>
-                </div>
-
-                {/* Dispatch Date */}
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-                    <Calendar className="w-3.5 h-3.5 text-indigo-600" /> Dispatch / Stock Place Date *
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={bulkAssignDate}
-                    onChange={(e) => setBulkAssignDate(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 font-mono focus:outline-none focus:border-indigo-500 focus:bg-white"
-                  />
-                </div>
-
-                {/* Optional Remarks */}
-                <div className="space-y-1">
-                  <label className="text-xs font-bold text-slate-700">
-                    Handover Note / Courier Reference (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Sent via DTDC Courier #1234 or Handed over directly"
-                    value={bulkAssignRemarks}
-                    onChange={(e) => setBulkAssignRemarks(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs text-slate-900 focus:outline-none focus:border-indigo-500 focus:bg-white"
-                  />
-                </div>
-
-                <div className="flex gap-2 justify-end pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsBulkAssignModalOpen(false)}
-                    className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-medium rounded-xl cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={bulkAssignSubmitting}
-                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-xs cursor-pointer"
-                  >
-                    {bulkAssignSubmitting ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                    )}
-                    Update Stock Place & Movement Logs
-                  </button>
-                </div>
-              </form>
-            )}
-
-          </div>
-        </div>
-      )}
+      <InventoryBulkAssignModal
+        isOpen={isBulkAssignModalOpen}
+        onClose={() => setIsBulkAssignModalOpen(false)}
+        deviceTypes={deviceTypes}
+        dealersSummary={dealersSummary}
+        user={user}
+        onSuccess={() => {
+          loadData();
+          loadDealersSummary();
+        }}
+      />
 
       {/* Super Admin Team Edits & Activity Audit Log Modal */}
       {isAuditModalOpen && (
@@ -3795,99 +3650,17 @@ export default function InventoryPage({ onOpenTraceDrawer, initialFilter, onClea
       )}
 
       {/* Bulk Stock Transfer Modal */}
-      {isBulkTransferModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-3xl w-full max-w-md p-6 space-y-4 shadow-2xl animate-in zoom-in-95 duration-150">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2 text-slate-900 font-bold text-base">
-                <div className="p-2 bg-purple-50 text-purple-700 rounded-xl">
-                  <Building className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3>Bulk Stock Place Transfer</h3>
-                  <p className="text-xs text-slate-500 font-normal">Reassign {selectedDeviceIds.size} selected devices</p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsBulkTransferModalOpen(false)}
-                className="p-1 text-slate-400 hover:text-slate-600 rounded-lg"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            {transferSuccessMsg ? (
-              <div className="p-5 bg-emerald-50 border border-emerald-200 rounded-2xl text-emerald-800 text-sm font-bold text-center space-y-2 animate-in zoom-in-95">
-                <CheckCircle2 className="w-8 h-8 text-emerald-600 mx-auto" />
-                <div>{transferSuccessMsg}</div>
-                <p className="text-xs font-normal text-emerald-700">Stock records & movement logs updated successfully.</p>
-              </div>
-            ) : (
-              <form onSubmit={handleExecuteBulkTransfer} className="space-y-3.5">
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Target Stock Place / Branch *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    placeholder="e.g. TESTING CHENNAI, HYDERABAD HUB, VIJAYAWADA..."
-                    value={transferPlace}
-                    onChange={(e) => setTransferPlace(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs text-slate-900 font-semibold focus:outline-none focus:border-slate-800 focus:bg-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Stock Place Date *
-                  </label>
-                  <input
-                    type="date"
-                    required
-                    value={transferDate}
-                    onChange={(e) => setTransferDate(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs text-slate-900 font-mono focus:outline-none focus:border-slate-800 focus:bg-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    Transfer Note / Courier Reference (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="e.g. Handed over to Ramesh or Sent via Courier #9921"
-                    value={transferRemarks}
-                    onChange={(e) => setTransferRemarks(e.target.value)}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-xs text-slate-900 focus:outline-none focus:border-slate-800 focus:bg-white"
-                  />
-                </div>
-
-                <div className="flex gap-2 justify-end pt-2">
-                  <button
-                    type="button"
-                    onClick={() => setIsBulkTransferModalOpen(false)}
-                    className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-xl cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={transferSubmitting}
-                    className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl shadow-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-                  >
-                    {transferSubmitting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                    {transferSubmitting ? 'Transferring...' : `Transfer ${selectedDeviceIds.size} Device(s)`}
-                  </button>
-                </div>
-              </form>
-            )}
-
-          </div>
-        </div>
-      )}
+      <InventoryBulkTransferModal
+        isOpen={isBulkTransferModalOpen}
+        onClose={() => setIsBulkTransferModalOpen(false)}
+        selectedDeviceIds={selectedDeviceIds}
+        user={user}
+        onSuccess={() => {
+          setSelectedDeviceIds(new Set());
+          loadData();
+          loadDealersSummary();
+        }}
+      />
 
       {/* Bulk Delete Selected Devices Modal */}
       {isBulkDeleteModalOpen && (
