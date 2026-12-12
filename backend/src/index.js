@@ -14,7 +14,10 @@ const PORT = process.env.PORT || 5000;
 app.use(compression());
 
 // Enable CORS and JSON parsing
-app.use(cors());
+const corsOptions = process.env.CORS_ORIGIN
+  ? { origin: process.env.CORS_ORIGIN.split(',').map((o) => o.trim()) }
+  : {};
+app.use(cors(corsOptions));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
@@ -79,7 +82,11 @@ async function startServer() {
   // Error handling middleware
   app.use((err, req, res, next) => {
     console.error('API Error:', err);
-    res.status(500).json({ success: false, error: err.message || 'Internal Server Error' });
+    const isProd = process.env.NODE_ENV === 'production';
+    res.status(err.status || 500).json({
+      success: false,
+      error: isProd ? 'Internal Server Error' : (err.message || 'Internal Server Error')
+    });
   });
 
   const server = app.listen(PORT, () => {

@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import Header from './components/Header';
 import Sidebar from './components/Sidebar';
-import ImeiJourneyDrawer from './components/ImeiJourneyDrawer';
 import DeviceDetailCardModal from './components/DeviceDetailCardModal';
 import BarcodeScannerModal from './components/BarcodeScannerModal';
 

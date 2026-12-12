@@ -146,7 +146,7 @@ export function buildPaymentDueReminderWhatsAppMessage({
   vehicleNumber = '',
   amount = 0,
   cost = 0,
-  gst = 0,
+  _gst = 0,
   totalCost = 0,
   imei = '',
   stockPlace = '',
@@ -278,11 +278,11 @@ export function buildPaymentConfirmationWhatsAppMessage({
   vehicleNumber = '',
   amount = 0,
   cost = 0,
-  gst = 0,
+  _gst = 0,
   totalCost = 0,
   paymentMode = 'UPI / PhonePe',
   confirmationDate = '',
-  stockPlace = '',
+  _stockPlace = '',
   vehicles = []
 }) {
   const cleanDigits = phone ? String(phone).replace(/[^0-9]/g, '') : '';
@@ -443,7 +443,7 @@ export function buildPaymentQrWhatsAppMessage({
   imei = '',
   amount = 0,
   cost = 0,
-  gst = 0,
+  _gst = 0,
   totalCost = 0,
   upiId = 'fueltracks@icici',
   payeeName = 'FuelTracks Technologies Pvt. Ltd.',

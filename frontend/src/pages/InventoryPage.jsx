@@ -187,13 +187,7 @@ export default function InventoryPage({ onOpenTraceDrawer, initialFilter, onClea
   const [inlineEditId, setInlineEditId] = useState(null);
   const [inlineDraftAttrs, setInlineDraftAttrs] = useState({});
   const [inlineSaving, setInlineSaving] = useState(false);
-
-  useEffect(() => {
-    loadData();
-    refreshDeviceTypes();
-    loadPurchaseBatches();
-    loadDealersSummary();
-  }, [statusFilter, typeFilter, batchFilter]);
+  const [todayIso] = useState(() => new Date().toISOString().split('T')[0]);
 
   const refreshDeviceTypes = async () => {
     try {
@@ -211,19 +205,6 @@ export default function InventoryPage({ onOpenTraceDrawer, initialFilter, onClea
       if (res.success) setBatches(res.data);
     }).catch(err => console.error(err));
   };
-
-  // Handle incoming initialFilter from scanner
-  useEffect(() => {
-    if (initialFilter) {
-      setDealerFilter(''); // Keep all devices visible in table
-      if (initialFilter.imeis && Array.isArray(initialFilter.imeis)) {
-        setHighlightImeis(new Set(initialFilter.imeis));
-        setHighlightNotice(initialFilter.successMessage || `Updated ${initialFilter.imeis.length} device(s) with Stock Place "${initialFilter.stockPlace}".`);
-      }
-      loadData();
-      loadDealersSummary();
-    }
-  }, [initialFilter]);
 
   const loadDealersSummary = () => {
     fetchDealersSummary().then(res => {
@@ -255,6 +236,26 @@ export default function InventoryPage({ onOpenTraceDrawer, initialFilter, onClea
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    loadData();
+    refreshDeviceTypes();
+    loadPurchaseBatches();
+    loadDealersSummary();
+  }, [statusFilter, typeFilter, batchFilter]);
+
+  // Handle incoming initialFilter from scanner
+  useEffect(() => {
+    if (initialFilter) {
+      setDealerFilter(''); // Keep all devices visible in table
+      if (initialFilter.imeis && Array.isArray(initialFilter.imeis)) {
+        setHighlightImeis(new Set(initialFilter.imeis));
+        setHighlightNotice(initialFilter.successMessage || `Updated ${initialFilter.imeis.length} device(s) with Stock Place "${initialFilter.stockPlace}".`);
+      }
+      loadData();
+      loadDealersSummary();
+    }
+  }, [initialFilter]);
 
   // Check if a single specific list / brand is selected
   const isSingleListView = Boolean(typeFilter || batchFilter || (devices.length > 0 && new Set(devices.map(d => d.device_type_id)).size === 1));
@@ -2978,7 +2979,7 @@ export default function InventoryPage({ onOpenTraceDrawer, initialFilter, onClea
                     </div>
                     <input
                       type="date"
-                      value={rowFormData.additional_attributes['INSTALLATION DATE'] || rowFormData.additional_attributes['TG MINING DATE'] || new Date().toISOString().split('T')[0]}
+                      value={rowFormData.additional_attributes['INSTALLATION DATE'] || rowFormData.additional_attributes['TG MINING DATE'] || todayIso}
                       onChange={(e) => {
                         const dVal = e.target.value;
                         const newAttrs = { ...rowFormData.additional_attributes };

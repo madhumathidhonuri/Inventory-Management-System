@@ -46,7 +46,9 @@ export async function cachedFetch(url, options = {}, ttlMs = DEFAULT_CACHE_TTL) 
       cloned.json().then(data => {
         apiCache.set(url, { timestamp: Date.now(), data });
       }).catch(() => {});
-    } catch (e) {}
+    } catch {
+      // Ignore cache write errors (e.g. non-JSON response)
+    }
   }
   return res;
 }
@@ -65,7 +67,7 @@ export async function fetchDealerSummary(dealerName) {
 }
 
 export async function updateDealerTarget(payload) {
-  const res = await fetch(`${API_BASE}/users/target`, {
+  const res = await cachedFetch(`${API_BASE}/users/target`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
@@ -89,7 +91,7 @@ export async function fetchDeviceByImei(imei) {
 }
 
 export async function updateDeviceStatus(id, payload) {
-  const res = await fetch(`${API_BASE}/devices/${id}/status`, {
+  const res = await cachedFetch(`${API_BASE}/devices/${id}/status`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload)
