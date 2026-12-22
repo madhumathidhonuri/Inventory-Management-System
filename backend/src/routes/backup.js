@@ -3,9 +3,10 @@ const router = express.Router();
 const path = require('path');
 const fs = require('fs');
 const db = require('../db/database');
+const { requireRole } = require('../utils/auth');
 
 // Trigger on-demand backup snapshot
-router.post('/create', async (req, res) => {
+router.post('/create', requireRole('SUPER_ADMIN'), async (req, res) => {
   try {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     const filename = `inventory_backup_manual_${timestamp}.db`;
@@ -75,7 +76,7 @@ router.get('/cloud-status', (req, res) => {
 });
 
 // Trigger Immediate Cloud Persistence Sync
-router.post('/sync-cloud', async (req, res) => {
+router.post('/sync-cloud', requireRole('SUPER_ADMIN'), async (req, res) => {
   try {
     const cloudSync = require('../db/cloudSync');
     if (!cloudSync.isConfigured()) {
@@ -103,9 +104,10 @@ router.post('/sync-cloud', async (req, res) => {
 });
 
 // POST /api/backup/factory-reset - Wipe everything (devices, batches, installations, customers, dispatches, extra users) and reset to fresh state
-router.post('/factory-reset', async (req, res) => {
+router.post('/factory-reset', requireRole('SUPER_ADMIN'), async (req, res) => {
   try {
     const transaction = db.transaction(() => {
+      db.prepare('DELETE FROM installation_payments').run();
       db.prepare('DELETE FROM device_history').run();
       db.prepare('DELETE FROM dispatch_items').run();
       db.prepare('DELETE FROM dispatches').run();
@@ -162,7 +164,7 @@ router.get('/google-sheets-status', (req, res) => {
 });
 
 // POST /api/backup/sync-google-sheets - Trigger full sync of all stock to Google Sheets
-router.post('/sync-google-sheets', async (req, res) => {
+router.post('/sync-google-sheets', requireRole('SUPER_ADMIN'), async (req, res) => {
   try {
     const googleSheetsSync = require('../services/googleSheetsSync');
     if (!googleSheetsSync.isConfigured()) {
@@ -174,6 +176,28 @@ router.post('/sync-google-sheets', async (req, res) => {
 
     const result = await googleSheetsSync.syncFullMasterInventory();
     res.json(result);
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// GET /api/backup/sync-outbox - View sync outbox queue stats and recent failures
+router.get('/sync-outbox', requireRole('SUPER_ADMIN'), (req, res) => {
+  try {
+    const syncOutbox = require('../services/syncOutbox');
+    res.json({ success: true, ...syncOutbox.getOutboxStats() });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// POST /api/backup/sync-outbox/retry - Requeue failed outbox jobs and process immediately
+router.post('/sync-outbox/retry', requireRole('SUPER_ADMIN'), async (req, res) => {
+  try {
+    const syncOutbox = require('../services/syncOutbox');
+    const { requeued } = syncOutbox.retryFailedJobs();
+    const runResult = await syncOutbox.processPendingOutbox(50);
+    res.json({ success: true, requeued, ...runResult });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }

@@ -43,8 +43,17 @@ async function startServer() {
 
   // Initialize DB after restore completes
   const db = require('./db/database');
+  const { requireAuth } = require('./utils/auth');
+  const syncOutbox = require('./services/syncOutbox');
+  syncOutbox.startOutboxWorker(60000);
 
-  // Register API Routes dynamically after database is restored
+  // Public auth & user routes (login is public; other /api/users routes enforce requireAuth/requireRole)
+  app.use('/api/users', require('./routes/users'));
+
+  // Protect all operational API routes with JWT authentication
+  app.use('/api', requireAuth);
+
+  // Register protected API Routes dynamically after database is restored
   app.use('/api/device-types', require('./routes/deviceTypes'));
   app.use('/api/devices', require('./routes/devices'));
   app.use('/api/purchase-batches', require('./routes/purchaseBatches'));
@@ -52,12 +61,12 @@ async function startServer() {
   app.use('/api/installations', require('./routes/installations'));
   app.use('/api/customers', require('./routes/customers'));
   app.use('/api/dashboard', require('./routes/dashboard'));
-  app.use('/api/users', require('./routes/users'));
   app.use('/api/reports', require('./routes/reports'));
   app.use('/api/backup', require('./routes/backup'));
   app.use('/api/expenses', require('./routes/expenses'));
   app.use('/api/device-pricing', require('./routes/devicePricing'));
   app.use('/api/staff-performance', require('./routes/staffPerformance'));
+  app.use('/api/integrations', require('./routes/integrations'));
 
   // Serve static React frontend bundle in production
   const frontendDistPath = path.join(__dirname, '../../frontend/dist');

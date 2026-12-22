@@ -62,7 +62,8 @@ import {
   recordInstallation,
   updateDealerTarget,
   fetchPaymentsTelemetry,
-  getPaymentsExcelDownloadUrl
+  getPaymentsExcelDownloadUrl,
+  withAuthToken
 } from '../services/api';
 
 import { useAuth } from '../context/AuthContext';
@@ -1448,7 +1449,7 @@ export default function DashboardPage({ onOpenTraceDrawer, onNavigateTab }) {
           ) : (
             <>
               <a
-                href="/api/reports/export-daily-distribution"
+                href={withAuthToken('/api/reports/export-daily-distribution')}
                 download
                 className="px-3.5 py-2 bg-blue-700 hover:bg-blue-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-2xs transition-colors cursor-pointer"
                 title="Download Excel spreadsheet of the Daily Master Stock Distribution Matrix across all locations"

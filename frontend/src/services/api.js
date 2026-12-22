@@ -1,5 +1,39 @@
 const API_BASE = '/api';
 
+export function getAuthToken() {
+  try {
+    return localStorage.getItem('fueltracks_token') || '';
+  } catch {
+    return '';
+  }
+}
+
+export function withAuthToken(url) {
+  const token = getAuthToken();
+  if (!token) return url;
+  const sep = url.includes('?') ? '&' : '?';
+  return `${url}${sep}token=${encodeURIComponent(token)}`;
+}
+
+// Authenticated fetch wrapper used by all API calls in this module
+const nativeFetch = typeof window !== 'undefined' ? window.fetch.bind(window) : fetch;
+async function authFetch(url, options = {}) {
+  const token = getAuthToken();
+  const headers = new Headers(options.headers || {});
+  if (token && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const res = await nativeFetch(url, { ...options, headers });
+  if (res.status === 401 && typeof window !== 'undefined' && !String(url).includes('/users/login')) {
+    try {
+      localStorage.removeItem('fueltracks_token');
+      localStorage.removeItem('fueltracks_auth');
+      localStorage.removeItem('fueltracks_user');
+    } catch {}
+  }
+  return res;
+}
+
 // 🚀 In-Memory Request Cache to save Render free tier bandwidth & CPU
 const apiCache = new Map();
 const DEFAULT_CACHE_TTL = 60 * 1000; // 60 seconds
@@ -16,16 +50,46 @@ export function clearApiCache(prefix = '') {
   }
 }
 
+function getInvalidationPrefixes(url) {
+  const path = String(url || '').toLowerCase();
+  if (path.includes('/installations')) {
+    return ['/installations', '/devices', '/customers', '/dashboard', '/reports', '/staff-performance'];
+  }
+  if (path.includes('/devices') || path.includes('/purchase-batches') || path.includes('/dispatches')) {
+    return ['/devices', '/purchase-batches', '/dispatches', '/dashboard', '/reports'];
+  }
+  if (path.includes('/expenses') || path.includes('/device-pricing')) {
+    return ['/expenses', '/device-pricing', '/reports', '/dashboard'];
+  }
+  if (path.includes('/customers')) {
+    return ['/customers', '/installations', '/dashboard'];
+  }
+  if (path.includes('/users')) {
+    return ['/users', '/dashboard', '/staff-performance'];
+  }
+  if (path.includes('/device-types')) {
+    return ['/device-types', '/devices', '/device-pricing', '/dashboard'];
+  }
+  return null; // Fallback to full clear for unknown/reset mutations
+}
+
 export async function cachedFetch(url, options = {}, ttlMs = DEFAULT_CACHE_TTL) {
   const method = (options.method || 'GET').toUpperCase();
   if (method !== 'GET') {
-    clearApiCache();
-    return fetch(url, options);
+    const prefixes = Array.isArray(options.invalidatePrefixes)
+      ? options.invalidatePrefixes
+      : getInvalidationPrefixes(url);
+    if (prefixes) {
+      prefixes.forEach((p) => clearApiCache(p));
+    } else {
+      clearApiCache();
+    }
+    return authFetch(url, options);
   }
 
   if (options.noCache) {
     apiCache.delete(url);
-    return fetch(url, options);
+    return authFetch(url, options);
   }
 
   const cached = apiCache.get(url);
@@ -39,7 +103,7 @@ export async function cachedFetch(url, options = {}, ttlMs = DEFAULT_CACHE_TTL) 
     };
   }
 
-  const res = await fetch(url, options);
+  const res = await authFetch(url, options);
   if (res.ok) {
     try {
       const cloned = res.clone();
@@ -61,7 +125,7 @@ export async function fetchStats(params = {}) {
 }
 
 export async function fetchDealerSummary(dealerName) {
-  const res = await fetch(`${API_BASE}/dashboard/dealer-summary?dealer_name=${encodeURIComponent(dealerName)}`);
+  const res = await authFetch(`${API_BASE}/dashboard/dealer-summary?dealer_name=${encodeURIComponent(dealerName)}`);
   if (!res.ok) throw new Error(`Failed to fetch dealer summary for '${dealerName}'`);
   return res.json();
 }
@@ -875,7 +939,7 @@ export async function previewPaymentExcel(formData) {
 
 export async function commitPaymentExcel(formDataOrPayload) {
   const isFormData = formDataOrPayload instanceof FormData;
-  const res = await fetch(`${API_BASE}/installations/payment-excel-commit`, {
+  const res = await authFetch(`${API_BASE}/installations/payment-excel-commit`, {
     method: 'POST',
     headers: isFormData ? undefined : { 'Content-Type': 'application/json' },
     body: isFormData ? formDataOrPayload : JSON.stringify(formDataOrPayload)
@@ -883,6 +947,63 @@ export async function commitPaymentExcel(formDataOrPayload) {
   const data = await res.json();
   if (!res.ok || !data.success) throw new Error(data.error || 'Failed to reconcile and commit payments');
   return data;
+}
+
+// ==========================================
+// 🔗 FUELTRACKS LIVE PLATFORM & WHATSAPP BRIDGE
+// ==========================================
+export async function fetchIntegrationsStatus() {
+  const res = await cachedFetch(`${API_BASE}/integrations/status`, {}, 60000);
+  if (!res.ok) throw new Error('Failed to fetch integrations status');
+  return res.json();
+}
+
+export async function fetchLiveTelemetryStatus(imei) {
+  const res = await authFetch(`${API_BASE}/integrations/telemetry/${encodeURIComponent(imei)}`);
+  if (!res.ok) throw new Error('Failed to check live telemetry');
+  return res.json();
+}
+
+export async function provisionToFueltracks(payload) {
+  const res = await authFetch(`${API_BASE}/integrations/provision`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  return res.json();
+}
+
+// ==========================================
+// 💳 PAYMENT LEDGER, OUTBOX & HOLDING SUMMARY
+// ==========================================
+export async function fetchDevicePayments(deviceId) {
+  const res = await authFetch(`${API_BASE}/devices/${encodeURIComponent(deviceId)}/payments`);
+  if (!res.ok) throw new Error('Failed to fetch payment history');
+  return res.json();
+}
+
+export async function fetchSyncOutboxStatus() {
+  const res = await authFetch(`${API_BASE}/backup/sync-outbox`);
+  if (!res.ok) throw new Error('Failed to fetch sync outbox status');
+  return res.json();
+}
+
+export async function retrySyncOutbox() {
+  const res = await authFetch(`${API_BASE}/backup/sync-outbox/retry`, { method: 'POST' });
+  if (!res.ok) throw new Error('Failed to retry sync outbox');
+  return res.json();
+}
+
+export async function fetchDealerHoldingSummary() {
+  const res = await cachedFetch(`${API_BASE}/dispatches/holding-summary`, {}, 30000);
+  if (!res.ok) throw new Error('Failed to fetch dealer holding summary');
+  return res.json();
+}
+
+export async function fetchRenewalPipeline() {
+  const res = await cachedFetch(`${API_BASE}/devices/renewal-pipeline`, {}, 30000);
+  if (!res.ok) throw new Error('Failed to fetch renewal pipeline');
+  return res.json();
 }
 
 // ==========================================

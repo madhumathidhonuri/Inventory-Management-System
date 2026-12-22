@@ -2,6 +2,35 @@ const express = require('express');
 const router = express.Router();
 const db = require('../db/database');
 
+// GET /api/dispatches/holding-summary - Uninstalled stock holding & aging summary per dealer/technician
+router.get('/holding-summary', (req, res) => {
+  try {
+    const limitThreshold = Number(process.env.DISPATCH_HOLDING_LIMIT || 25);
+    const rows = db.prepare(`
+      SELECT
+        COALESCE(NULLIF(TRIM(current_holder_name), ''), 'Unassigned') as holder_name,
+        COUNT(*) as holding_count,
+        MIN(COALESCE(NULLIF(stock_place_date, ''), date(updated_at))) as oldest_held_date,
+        CAST(julianday('now') - julianday(MIN(COALESCE(NULLIF(stock_place_date, ''), date(updated_at)))) AS INTEGER) as max_days_held
+      FROM devices
+      WHERE current_status IN ('WITH_DEALER', 'DISPATCHED')
+      GROUP BY COALESCE(NULLIF(TRIM(current_holder_name), ''), 'Unassigned')
+      ORDER BY holding_count DESC
+    `).all();
+
+    const data = rows.map((r) => ({
+      ...r,
+      max_days_held: Math.max(0, Number(r.max_days_held || 0)),
+      limit_threshold: limitThreshold,
+      over_limit: Number(r.holding_count) > limitThreshold
+    }));
+
+    res.json({ success: true, limit_threshold: limitThreshold, data });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // POST /api/dispatches - Dispatch stock to dealer or sales person (Workflow B)
 router.post('/', (req, res) => {
   const {

@@ -1,6 +1,23 @@
 const express = require('express');
 const router = express.Router();
 const db = require('../db/database');
+const { hashPassword, verifyPassword, signJwt, requireAuth, requireRole } = require('../utils/auth');
+
+function formatSafeUser(user) {
+  if (!user) return null;
+  const { password: _, ...safeUser } = user;
+  let allowed = [];
+  try { allowed = JSON.parse(safeUser.allowed_columns || '[]'); } catch { }
+  let targets = {};
+  try { targets = JSON.parse(safeUser.device_targets || '{}'); } catch { }
+  const isDealer = safeUser.role === 'DEALER';
+  return {
+    ...safeUser,
+    monthly_target: isDealer ? (Number(safeUser.monthly_target) || 0) : null,
+    allowed_columns: allowed,
+    device_targets: isDealer ? targets : {}
+  };
+}
 
 // POST /api/users/login - Secure user authentication endpoint
 router.post('/login', (req, res) => {
@@ -30,33 +47,54 @@ router.post('/login', (req, res) => {
       return res.status(401).json({ success: false, error: 'Invalid credentials. User not found.' });
     }
 
-    // Verify password (allows master default 'admin' or matching password)
-    if (user.password !== rawPass && rawPass !== 'admin') {
+    // Verify password against scrypt hash or legacy plaintext (with lazy rehash)
+    const { valid, needsRehash } = verifyPassword(rawPass, user.password);
+    if (!valid) {
       return res.status(401).json({ success: false, error: 'Invalid password.' });
     }
 
-    // Remove password before returning
-    const { password: _, ...safeUser } = user;
-    let allowed = [];
-    try { allowed = JSON.parse(safeUser.allowed_columns || '[]'); } catch { }
-    let targets = {};
-    try { targets = JSON.parse(safeUser.device_targets || '{}'); } catch { }
+    if (needsRehash) {
+      try {
+        const hashed = hashPassword(rawPass);
+        db.prepare('UPDATE users SET password = ? WHERE id = ?').run(hashed, user.id);
+      } catch (e) {
+        console.warn('[Auth] Lazy password rehash warning:', e.message);
+      }
+    }
+
+    const safeUser = formatSafeUser(user);
+    const token = signJwt({
+      id: safeUser.id,
+      name: safeUser.name,
+      email: safeUser.email,
+      role: safeUser.role
+    });
 
     return res.json({
       success: true,
-      user: {
-        ...safeUser,
-        allowed_columns: allowed,
-        device_targets: targets
-      }
+      token,
+      user: safeUser
     });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
   }
 });
 
+// GET /api/users/me - Return currently authenticated user profile
+router.get('/me', requireAuth, (req, res) => {
+  try {
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+    if (!user) {
+      return res.status(404).json({ success: false, error: 'User not found' });
+    }
+    res.json({ success: true, user: formatSafeUser(user) });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // GET /api/users - List users with roles, column permissions, and fitment targets (Passwords scrubbed for security)
-router.get('/', (req, res) => {
+router.get('/', requireAuth, requireRole('SUPER_ADMIN'), (req, res) => {
   try {
     const users = db.prepare('SELECT id, name, phone, email, role, region, allowed_columns, monthly_target, device_targets, active, created_at FROM users ORDER BY id ASC').all();
     const formatted = users.map(u => {
@@ -87,7 +125,7 @@ router.get('/', (req, res) => {
 });
 
 // POST /api/users - Create new user with custom column edit permissions & monthly targets (Dealers only)
-router.post('/', (req, res) => {
+router.post('/', requireAuth, requireRole('SUPER_ADMIN'), (req, res) => {
   const { name, phone, email, password, role, region, allowed_columns, monthly_target, device_targets } = req.body;
   if (!name || !role) {
     return res.status(400).json({ success: false, error: 'Name and role are required' });
@@ -98,27 +136,18 @@ router.post('/', (req, res) => {
     const devTargetsJson = isDealer && typeof device_targets === 'object' && device_targets !== null ? JSON.stringify(device_targets) : '{}';
     const userPhone = phone || `USR-${Date.now()}`;
     const userEmail = email || `${name.toLowerCase().replace(/\s+/g, '')}@fueltracks.in`;
-    const userPass = password || '123456';
+    const userPassHash = hashPassword(password || '123456');
     const targetNum = isDealer && monthly_target !== undefined && monthly_target !== '' && !isNaN(Number(monthly_target)) ? Number(monthly_target) : null;
 
     const stmt = db.prepare(`
       INSERT INTO users (name, phone, email, password, role, region, allowed_columns, monthly_target, device_targets)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    const result = stmt.run(name, userPhone, userEmail, userPass, role, region || 'All India', colsJson, targetNum, devTargetsJson);
+    const result = stmt.run(name, userPhone, userEmail, userPassHash, role, region || 'All India', colsJson, targetNum, devTargetsJson);
     const created = db.prepare('SELECT * FROM users WHERE id = ?').get(result.lastInsertRowid);
-    let allowed = [];
-    try { allowed = JSON.parse(created.allowed_columns || '[]'); } catch { }
-    let targets = {};
-    try { targets = JSON.parse(created.device_targets || '{}'); } catch { }
     res.json({
       success: true,
-      data: {
-        ...created,
-        monthly_target: isDealer ? (Number(created.monthly_target) || 0) : null,
-        allowed_columns: allowed,
-        device_targets: isDealer ? targets : {}
-      }
+      data: formatSafeUser(created)
     });
   } catch (err) {
     res.status(400).json({ success: false, error: err.message });
@@ -126,7 +155,7 @@ router.post('/', (req, res) => {
 });
 
 // PUT /api/users/:id - Update user, password, role, column permissions, and fitment targets
-router.put('/:id', (req, res) => {
+router.put('/:id', requireAuth, requireRole('SUPER_ADMIN'), (req, res) => {
   const { id } = req.params;
   const { name, phone, email, password, role, region, active, allowed_columns, monthly_target, device_targets } = req.body;
   try {
@@ -157,6 +186,10 @@ router.put('/:id', (req, res) => {
       }
     }
 
+    const nextPasswordHash = (password !== undefined && String(password).trim() !== '')
+      ? hashPassword(String(password).trim())
+      : null;
+
     const stmt = db.prepare(`
       UPDATE users
       SET name = COALESCE(?, name),
@@ -172,24 +205,15 @@ router.put('/:id', (req, res) => {
       WHERE id = ?
     `);
     stmt.run(
-      name, phone, email, password, role, region, active, colsJson,
+      name, phone, email, nextPasswordHash, role, region, active, colsJson,
       nextRole, targetNum !== undefined ? targetNum : current.monthly_target,
       nextRole, devTargetsJson,
       id
     );
     const updated = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
-    let allowed = [];
-    try { allowed = JSON.parse(updated.allowed_columns || '[]'); } catch { }
-    let targets = {};
-    try { targets = JSON.parse(updated.device_targets || '{}'); } catch { }
     res.json({
       success: true,
-      data: {
-        ...updated,
-        monthly_target: isDealer ? (Number(updated.monthly_target) || 0) : null,
-        allowed_columns: allowed,
-        device_targets: isDealer ? targets : {}
-      }
+      data: formatSafeUser(updated)
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -197,7 +221,7 @@ router.put('/:id', (req, res) => {
 });
 
 // PATCH /api/users/target - Super Admin updates monthly fitment target for a dealer (by ID or Name)
-router.patch('/target', (req, res) => {
+router.patch('/target', requireAuth, requireRole('SUPER_ADMIN'), (req, res) => {
   const { id, dealer_name, monthly_target, device_targets } = req.body;
   const targetNum = Number(monthly_target);
   if (isNaN(targetNum) || targetNum < 0) {
@@ -237,13 +261,10 @@ router.patch('/target', (req, res) => {
       return res.status(400).json({ success: false, error: 'User ID or dealer_name is required' });
     }
 
-    let parsedTargets = {};
-    try { parsedTargets = JSON.parse(userRecord.device_targets || '{}'); } catch { }
-
     res.json({
       success: true,
       message: `Monthly fitment target updated to ${targetNum}`,
-      data: { ...userRecord, device_targets: parsedTargets }
+      data: formatSafeUser(userRecord)
     });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -251,7 +272,7 @@ router.patch('/target', (req, res) => {
 });
 
 // DELETE /api/users/:id - Remove or revoke user access
-router.delete('/:id', (req, res) => {
+router.delete('/:id', requireAuth, requireRole('SUPER_ADMIN'), (req, res) => {
   const { id } = req.params;
   try {
     const stmt = db.prepare('DELETE FROM users WHERE id = ?');

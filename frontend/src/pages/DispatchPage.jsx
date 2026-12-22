@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { Truck, Plus, Search, Barcode, Eye, RotateCcw, RefreshCw, CheckCircle2, Building2, MapPin, UserCheck, Check, Layers, ArrowRight, Printer, Download, Store, Trash2, FileSpreadsheet } from 'lucide-react';
-import { fetchDispatches, fetchDispatchById, createDispatch, returnDispatchStock, fetchDealerStockSummary, fetchUsers, fetchDevices, deleteDispatch, clearAllDispatches, resetDealerStock } from '../services/api';
+import { Truck, Plus, Search, Barcode, Eye, RotateCcw, RefreshCw, CheckCircle2, Building2, MapPin, UserCheck, Check, Layers, ArrowRight, Printer, Download, Store, Trash2, FileSpreadsheet, AlertTriangle } from 'lucide-react';
+import { fetchDispatches, fetchDispatchById, createDispatch, returnDispatchStock, fetchDealerStockSummary, fetchDealerHoldingSummary, fetchUsers, fetchDevices, deleteDispatch, clearAllDispatches, resetDealerStock } from '../services/api';
 import { useAuth } from '../context/AuthContext';
 import DealerDetailModal from '../components/DealerDetailModal';
 import DeliveryChallanModal from '../components/DeliveryChallanModal';
@@ -12,6 +12,7 @@ export default function DispatchPage({ onOpenScannerWithCallback, onOpenTraceDra
 
   const [dispatches, setDispatches] = useState([]);
   const [dealerSummary, setDealerSummary] = useState([]);
+  const [holdingAlerts, setHoldingAlerts] = useState([]);
   const [dealersList, setDealersList] = useState([]);
   const [warehouseDevices, setWarehouseDevices] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -81,12 +82,16 @@ export default function DispatchPage({ onOpenScannerWithCallback, onOpenTraceDra
       if (isDealer && user?.name) {
         params.dealer_name = user.name;
       }
-      const [dRes, sRes] = await Promise.all([
+      const [dRes, sRes, hRes] = await Promise.all([
         fetchDispatches(params),
-        fetchDealerStockSummary(params)
+        fetchDealerStockSummary(params),
+        !isDealer ? fetchDealerHoldingSummary().catch(() => ({ success: false })) : Promise.resolve({ success: false })
       ]);
       if (dRes.success) setDispatches(dRes.data);
       if (sRes.success) setDealerSummary(sRes.data);
+      if (hRes?.success && Array.isArray(hRes.data)) {
+        setHoldingAlerts(hRes.data.filter((h) => h.over_limit || h.max_days_held >= 30));
+      }
     } catch (err) {
       console.error(err);
     } finally {
@@ -244,6 +249,27 @@ export default function DispatchPage({ onOpenScannerWithCallback, onOpenTraceDra
   return (
     <div className="space-y-6">
       
+      {/* Holding Limit & Aging Alert Banner */}
+      {!isDealer && holdingAlerts.length > 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <div className="text-xs font-bold text-amber-900">
+                Stock Holding Alert: {holdingAlerts.length} dealer/branch holder{holdingAlerts.length > 1 ? 's' : ''} over limit or holding &ge; 30 days
+              </div>
+              <div className="text-[11px] text-amber-800 mt-1 flex flex-wrap gap-2">
+                {holdingAlerts.slice(0, 5).map((h) => (
+                  <span key={h.holder_name} className="px-2 py-0.5 rounded-lg bg-white border border-amber-200 font-semibold">
+                    {h.holder_name}: {h.holding_count} units ({h.max_days_held}d)
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-slate-200 shadow-2xs">
         <div>

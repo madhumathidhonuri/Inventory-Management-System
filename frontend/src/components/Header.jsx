@@ -22,7 +22,7 @@ import {
   Bell
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { globalSearchDevices, fetchCloudSyncStatus, triggerCloudSyncNow, fetchPendingPaymentAlerts } from '../services/api';
+import { globalSearchDevices, fetchCloudSyncStatus, triggerCloudSyncNow, fetchPendingPaymentAlerts, withAuthToken, fetchSyncOutboxStatus, retrySyncOutbox } from '../services/api';
 import PendingPaymentNotificationModal from './PendingPaymentNotificationModal';
 
 export default function Header({ onOpenScanner, onOpenTraceDrawer, onNavigateTab }) {
@@ -346,7 +346,7 @@ export default function Header({ onOpenScanner, onOpenTraceDrawer, onNavigateTab
               {user?.role === 'SUPER_ADMIN' && (
                 <div className="pt-1 border-t border-slate-100 space-y-1">
                   <a
-                    href="/api/reports/backup-database"
+                    href={withAuthToken('/api/reports/backup-database')}
                     download
                     onClick={() => setShowUserDropdown(false)}
                     className="w-full text-left px-3 py-2 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-100 flex items-center gap-2 transition-colors cursor-pointer"
@@ -372,6 +372,30 @@ export default function Header({ onOpenScanner, onOpenTraceDrawer, onNavigateTab
                   >
                     <Cloud className="w-3.5 h-3.5 text-emerald-600" />
                     <span>Sync to Cloud Now</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setShowUserDropdown(false);
+                      try {
+                        const status = await fetchSyncOutboxStatus();
+                        const { PENDING = 0, FAILED = 0, SENT = 0 } = status.summary || {};
+                        if (FAILED > 0 || PENDING > 0) {
+                          const retryRes = await retrySyncOutbox();
+                          alert(`Sync Outbox: Pending=${PENDING}, Failed=${FAILED}, Sent=${SENT}.\nRetried: ${retryRes.sent || 0} sent, ${retryRes.failed || 0} failed.`);
+                        } else {
+                          alert(`Sync Outbox Healthy: ${SENT} synced, 0 pending, 0 failed.`);
+                        }
+                      } catch (err) {
+                        alert(err.message || 'Failed to check Sync Outbox status.');
+                      }
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-100 flex items-center gap-2 transition-colors cursor-pointer"
+                    title="Inspect Sync Outbox queue and retry any failed Google Sheets/webhook syncs"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Sync Outbox Status & Retry</span>
                   </button>
                 </div>
               )}

@@ -235,11 +235,20 @@ function syncDeviceUpdate(deviceIdOrImei) {
         const headers = getTabHeaders(tabName);
         const row = formatRowForTab(dev, headers);
 
-        await sendToGoogleSheet('UPSERT_DEVICE_ROW', {
+        const result = await sendToGoogleSheet('UPSERT_DEVICE_ROW', {
           tab_name: tabName,
           headers,
           row
         });
+
+        if (!result.success) {
+          const syncOutbox = require('./syncOutbox');
+          syncOutbox.enqueueSync('GOOGLE_SHEETS', 'UPSERT_DEVICE_ROW', {
+            tab_name: tabName,
+            headers,
+            row
+          });
+        }
       }
     } catch (e) {
       console.warn('[GoogleSheetSync] Error syncing single device:', e.message);

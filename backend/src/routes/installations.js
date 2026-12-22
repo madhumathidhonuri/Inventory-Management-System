@@ -4,74 +4,10 @@ const multer = require('multer');
 const xlsx = require('xlsx');
 const db = require('../db/database');
 const { standardizeDate } = require('../db/syncFitments');
+const { maskAadhaar } = require('../utils/pii');
+const { cleanImeiString, findDeviceByImei, cleanPhoneString } = require('../services/imeiService');
 
 const upload = multer({ storage: multer.memoryStorage() });
-
-function cleanImeiString(raw) {
-  if (raw === undefined || raw === null) return '';
-  let str = String(raw).trim().replace(/^['"\s]+|['"\s]+$/g, '');
-  if (!str) return '';
-
-  // Handle scientific notation numbers like 8.64925e+14 or 8.64925E14
-  if (typeof raw === 'number' || /[eE][+-]?\d+/.test(str)) {
-    try {
-      const num = Number(str);
-      if (!isNaN(num) && num > 0) {
-        str = BigInt(Math.round(num)).toString();
-      }
-    } catch { }
-  }
-
-  // Remove trailing decimal zeroes like .0, .00
-  str = str.replace(/\.0+$/, '').replace(/[^a-zA-Z0-9]/g, '').trim();
-  return str;
-}
-
-/**
- * Robust device lookup by IMEI - matches exact, normalized, or embedded IMEI
- */
-function findDeviceByImei(imei) {
-  if (!imei) return null;
-  const clean = cleanImeiString(imei);
-  if (!clean) return null;
-
-  // 1. Exact match
-  let dev = db.prepare('SELECT * FROM devices WHERE imei_number = ?').get(clean);
-  if (dev) return dev;
-
-  // 2. Normalized match (stripping spaces, quotes, hyphens)
-  dev = db.prepare(`
-    SELECT * FROM devices 
-    WHERE REPLACE(REPLACE(REPLACE(imei_number, ' ', ''), '-', ''), '''', '') = ?
-    LIMIT 1
-  `).get(clean);
-  if (dev) return dev;
-
-  // 3. Substring match for 10+ digits (safe for standard 15-digit IMEIs)
-  if (clean.length >= 10) {
-    dev = db.prepare(`SELECT * FROM devices WHERE imei_number LIKE ? LIMIT 1`).get(`%${clean}%`);
-    if (dev) return dev;
-  }
-
-  // 4. Match within additional_attributes JSON
-  dev = db.prepare(`SELECT * FROM devices WHERE additional_attributes LIKE ? LIMIT 1`).get(`%${clean}%`);
-  return dev || null;
-}
-
-function cleanPhoneString(raw) {
-  if (raw === undefined || raw === null) return '';
-  let str = String(raw).trim().replace(/\.0+$/, '').replace(/[^\d+]/g, '');
-  if (str === '9999999999' || str === '0000000000') return '';
-  if (str.length > 10) {
-    const digitsOnly = str.replace(/\D/g, '');
-    if (digitsOnly.length === 12 && digitsOnly.startsWith('91')) {
-      str = digitsOnly.substring(2);
-    } else if (digitsOnly.length >= 10) {
-      str = digitsOnly.slice(-10);
-    }
-  }
-  return str;
-}
 
 function detectInstallationColumns(headers = []) {
   const mapping = {
@@ -169,7 +105,7 @@ router.post('/', (req, res) => {
   const cleanImei = String(imei_number).trim();
   const cleanPhone = String(customer_phone).trim();
   const cleanVehicle = String(vehicle_number).trim().toUpperCase();
-  const cleanAadhar = aadhar_number ? String(aadhar_number).trim() : '';
+  const { masked: cleanAadhar, hash: aadharHash } = maskAadhaar(aadhar_number);
   const cleanPan = pan_number ? String(pan_number).trim().toUpperCase() : '';
   const cleanChasis = chasis_number ? String(chasis_number).trim().toUpperCase() : '';
   const cleanEngine = engine_number ? String(engine_number).trim().toUpperCase() : '';
@@ -193,7 +129,7 @@ router.post('/', (req, res) => {
         'INSTALLATION DATE': instDate,
         'CHASIS NUMBER': cleanChasis,
         'ENGINE NUMBER': cleanEngine,
-        'AADHAR NUMBER': cleanAadhar,
+        'AADHAR NUMBER': cleanAadhar || '',
         'PAN NUMBER': cleanPan
       };
       const info = db.prepare(`
@@ -218,11 +154,12 @@ router.post('/', (req, res) => {
             email = COALESCE(?, email),
             address = COALESCE(?, address),
             aadhar_number = COALESCE(NULLIF(?, ''), aadhar_number),
+            aadhar_hash = COALESCE(?, aadhar_hash),
             pan_number = COALESCE(NULLIF(?, ''), pan_number),
             software_user_id = COALESCE(NULLIF(?, ''), software_user_id),
             software_password = COALESCE(NULLIF(?, ''), software_password)
         WHERE id = ?
-      `).run(customer_name.trim(), customer_email || null, customer_address || null, cleanAadhar, cleanPan, cleanSoftwareUser, cleanSoftwarePass, customerId);
+      `).run(customer_name.trim(), customer_email || null, customer_address || null, cleanAadhar || '', aadharHash || null, cleanPan, cleanSoftwareUser, cleanSoftwarePass, customerId);
     } else {
       const safePhone = cleanPhone || `NA-${cleanImei || Date.now()}`;
       const custResult = db.prepare(`
@@ -675,7 +612,7 @@ router.post('/excel-upload', upload.single('file'), (req, res) => {
         const cleanPayStatus = item.payment_status || (cleanPrice > 0 ? 'RECEIVED' : 'NOT RECEIVED');
         const cleanChasis = item.chasis_number || '';
         const cleanEngine = item.engine_number || '';
-        const cleanAadhar = item.aadhar_number || '';
+        const { masked: cleanAadhar } = maskAadhaar(item.aadhar_number);
         const cleanPan = item.pan_number || '';
         const cleanSoftwareUser = item.software_user_id || '';
         const cleanSoftwarePass = item.software_password || '';
@@ -2646,6 +2583,21 @@ router.post('/bulk-delete', (req, res) => {
     });
   } catch (err) {
     console.error('[BulkDeleteInstallations Error]', err);
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// GET /api/installations/:id/payments - Payment ledger history for an installation
+router.get('/:id/payments', (req, res) => {
+  try {
+    const { id } = req.params;
+    const rows = db.prepare(`
+      SELECT * FROM installation_payments
+      WHERE installation_id = ?
+      ORDER BY payment_date DESC, id DESC
+    `).all(id);
+    res.json({ success: true, data: rows });
+  } catch (err) {
     res.status(500).json({ success: false, error: err.message });
   }
 });

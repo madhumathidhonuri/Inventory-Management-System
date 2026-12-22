@@ -156,7 +156,8 @@ export function AuthProvider({ children }) {
   const [isAuthenticated, setIsAuthenticated] = useState(() => {
     try {
       const savedAuth = localStorage.getItem('fueltracks_auth');
-      return savedAuth === 'true';
+      const savedToken = localStorage.getItem('fueltracks_token');
+      return savedAuth === 'true' && Boolean(savedToken);
     } catch {
       return false;
     }
@@ -168,58 +169,30 @@ export function AuthProvider({ children }) {
     const cleanInput = String(email || '').trim();
     const cleanPass = String(password || '').trim();
 
-    // 1. Attempt secure backend authentication first
+    if (!cleanInput || !cleanPass) {
+      return { success: false, error: 'Email/Username and password are required.' };
+    }
+
     try {
       const res = await fetch('/api/users/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: cleanInput, username: cleanInput, password: cleanPass })
       });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.success && data.user) {
-          setCurrentUser(data.user);
-          setIsAuthenticated(true);
-          localStorage.setItem('fueltracks_user', JSON.stringify(data.user));
-          localStorage.setItem('fueltracks_auth', 'true');
-          return { success: true, user: data.user };
-        }
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.success && data.user && data.token) {
+        setCurrentUser(data.user);
+        setIsAuthenticated(true);
+        localStorage.setItem('fueltracks_token', data.token);
+        localStorage.setItem('fueltracks_user', JSON.stringify(data.user));
+        localStorage.setItem('fueltracks_auth', 'true');
+        return { success: true, user: data.user };
       }
+      return { success: false, error: data.error || 'Invalid work email or password. Please try again.' };
     } catch (e) {
-      console.warn('[Auth] Remote login attempt failed, using fallback:', e);
+      console.warn('[Auth] Login request failed:', e);
+      return { success: false, error: 'Unable to reach authentication server. Please check connection.' };
     }
-
-    // 2. Safe local fallback if backend is offline or during testing
-    let allUsers = [...SAMPLE_USERS];
-    const isSuperAdminAlias = ['admin@fueltracks.com', 'admin@fueltracks.in', 'admin', 'superadmin', 'owner@fueltracks.in'].includes(cleanInput.toLowerCase());
-
-    const userMatch = allUsers.find(u => {
-      if (isSuperAdminAlias && u.role === 'SUPER_ADMIN') return true;
-      const uEmail = (u.email || '').toLowerCase().trim();
-      const uPhone = (u.phone || '').toLowerCase().trim();
-      const uName = (u.name || '').toLowerCase().trim();
-      return uEmail === cleanInput.toLowerCase() || 
-             uPhone === cleanInput.toLowerCase() || 
-             uName === cleanInput.toLowerCase() ||
-             (cleanInput.includes('@') && uEmail.split('@')[0] === cleanInput.toLowerCase().split('@')[0]);
-    });
-
-    if (
-      userMatch &&
-      (userMatch.password === cleanPass ||
-       (userMatch.role === 'SUPER_ADMIN' && (cleanPass === 'admin123' || cleanPass === '123456' || cleanPass === 'admin')) ||
-       (userMatch.role === 'ADMIN_TEAM' && (cleanPass === 'admin123' || cleanPass === '123456' || cleanPass === 'admin')) ||
-       (userMatch.role === 'SALES_TEAM' && (cleanPass === 'sales123' || cleanPass === '123456' || cleanPass === 'sales')) ||
-       (userMatch.role === 'DEALER' && (cleanPass === 'dealer' || cleanPass === '123456' || cleanPass === 'admin')))
-    ) {
-      const { password: _, ...safeUser } = userMatch;
-      setCurrentUser(safeUser);
-      setIsAuthenticated(true);
-      localStorage.setItem('fueltracks_user', JSON.stringify(safeUser));
-      localStorage.setItem('fueltracks_auth', 'true');
-      return { success: true, user: safeUser };
-    }
-    return { success: false, error: 'Invalid work email or password. Please try again.' };
   };
 
   const loginAsRole = (roleKey) => {
@@ -234,6 +207,7 @@ export function AuthProvider({ children }) {
   const logout = () => {
     setIsAuthenticated(false);
     setCurrentUser(null);
+    localStorage.removeItem('fueltracks_token');
     localStorage.removeItem('fueltracks_auth');
     localStorage.removeItem('fueltracks_user');
   };

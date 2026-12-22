@@ -291,6 +291,41 @@ function initDatabase() {
       FOREIGN KEY (device_type_id) REFERENCES device_types(id) ON DELETE CASCADE,
       UNIQUE(device_type_id, project_category)
     );
+
+    CREATE TABLE IF NOT EXISTS installation_payments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      installation_id INTEGER NOT NULL,
+      device_id INTEGER,
+      imei_number TEXT,
+      amount REAL NOT NULL CHECK(amount > 0),
+      payment_mode TEXT DEFAULT 'UPI' CHECK(payment_mode IN ('UPI', 'CASH', 'BANK_TRANSFER', 'CHEQUE', 'CARD', 'OTHER')),
+      utr_number TEXT,
+      received_by TEXT,
+      payment_date TEXT NOT NULL,
+      remarks TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (installation_id) REFERENCES installations(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      version TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      applied_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS sync_outbox (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      target TEXT NOT NULL,
+      action TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'PENDING' CHECK(status IN ('PENDING', 'PROCESSING', 'SENT', 'FAILED')),
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 5,
+      next_retry_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      last_error TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
   `);
 
   // Safe schema migrations for software credentials & payments
@@ -300,6 +335,7 @@ function initDatabase() {
   try { db.exec("ALTER TABLE customers ADD COLUMN software_user_id TEXT;"); } catch (e) { }
   try { db.exec("ALTER TABLE customers ADD COLUMN software_password TEXT;"); } catch (e) { }
   try { db.exec("ALTER TABLE customers ADD COLUMN aadhar_number TEXT;"); } catch (e) { }
+  try { db.exec("ALTER TABLE customers ADD COLUMN aadhar_hash TEXT;"); } catch (e) { }
   try { db.exec("ALTER TABLE customers ADD COLUMN pan_number TEXT;"); } catch (e) { }
   try { db.exec("ALTER TABLE customers ADD COLUMN notes TEXT;"); } catch (e) { }
   try { db.exec("ALTER TABLE installations ADD COLUMN software_user_id TEXT;"); } catch (e) { }
@@ -311,6 +347,7 @@ function initDatabase() {
   try { db.exec("ALTER TABLE installations ADD COLUMN utr_number TEXT;"); } catch (e) { }
   try { db.exec("ALTER TABLE installations ADD COLUMN payment_remarks TEXT;"); } catch (e) { }
   try { db.exec("ALTER TABLE installations ADD COLUMN aadhar_number TEXT;"); } catch (e) { }
+  try { db.exec("ALTER TABLE installations ADD COLUMN aadhar_hash TEXT;"); } catch (e) { }
   try { db.exec("ALTER TABLE installations ADD COLUMN pan_number TEXT;"); } catch (e) { }
   try { db.exec("ALTER TABLE installations ADD COLUMN chasis_number TEXT;"); } catch (e) { }
   try { db.exec("ALTER TABLE installations ADD COLUMN engine_number TEXT;"); } catch (e) { }
@@ -358,6 +395,9 @@ function initDatabase() {
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_customer_contact ON devices(customer_contact);"); } catch (e) { }
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_customer_name ON devices(customer_name);"); } catch (e) { }
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_dispatches_dealer ON dispatches(dealer_name);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_inst_payments_inst_id ON installation_payments(installation_id);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_inst_payments_imei ON installation_payments(imei_number);"); } catch (e) { }
+  try { db.exec("CREATE INDEX IF NOT EXISTS idx_sync_outbox_status_retry ON sync_outbox(status, next_retry_at);"); } catch (e) { }
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_devices_rma_status ON devices(rma_status);"); } catch (e) { }
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_installations_date ON installations(installation_date);"); } catch (e) { }
   try { db.exec("CREATE INDEX IF NOT EXISTS idx_installations_imei ON installations(imei_number);"); } catch (e) { }
@@ -642,6 +682,108 @@ function initDatabase() {
     }
   } catch (e) {
     console.warn('[Database] Cleanup dummy data warning:', e.message);
+  }
+
+  // Phase 1 Migration: Mask any unmasked Aadhaar numbers & backfill installation_payments ledger
+  try {
+    const { maskAadhaar, isMaskedAadhaar } = require('../utils/pii');
+
+    const custRows = db.prepare("SELECT id, aadhar_number FROM customers WHERE aadhar_number IS NOT NULL AND TRIM(aadhar_number) != ''").all();
+    const updCust = db.prepare('UPDATE customers SET aadhar_number = ?, aadhar_hash = COALESCE(?, aadhar_hash) WHERE id = ?');
+    let maskedCustCount = 0;
+    for (const c of custRows) {
+      if (!isMaskedAadhaar(c.aadhar_number)) {
+        const { masked, hash } = maskAadhaar(c.aadhar_number);
+        updCust.run(masked, hash, c.id);
+        maskedCustCount++;
+      }
+    }
+
+    const instRows = db.prepare("SELECT id, aadhar_number FROM installations WHERE aadhar_number IS NOT NULL AND TRIM(aadhar_number) != ''").all();
+    const updInst = db.prepare('UPDATE installations SET aadhar_number = ?, aadhar_hash = COALESCE(?, aadhar_hash) WHERE id = ?');
+    let maskedInstCount = 0;
+    for (const inst of instRows) {
+      if (!isMaskedAadhaar(inst.aadhar_number)) {
+        const { masked, hash } = maskAadhaar(inst.aadhar_number);
+        updInst.run(masked, hash, inst.id);
+        maskedInstCount++;
+      }
+    }
+
+    const devAadharRows = db.prepare("SELECT id, additional_attributes FROM devices WHERE additional_attributes LIKE '%aadhar%' OR additional_attributes LIKE '%Aadhaar%' OR additional_attributes LIKE '%AADHAR%' OR additional_attributes LIKE '%AADHAAR%'").all();
+    const updDevAadhar = db.prepare('UPDATE devices SET additional_attributes = ? WHERE id = ?');
+    let maskedDevCount = 0;
+    for (const d of devAadharRows) {
+      let attrs = {};
+      try { attrs = JSON.parse(d.additional_attributes || '{}'); } catch { continue; }
+      let changed = false;
+      for (const k of Object.keys(attrs)) {
+        if (/aadha?r/i.test(k) && attrs[k] && !isMaskedAadhaar(String(attrs[k]))) {
+          const { masked } = maskAadhaar(attrs[k]);
+          if (masked) {
+            attrs[k] = masked;
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        updDevAadhar.run(JSON.stringify(attrs), d.id);
+        maskedDevCount++;
+      }
+    }
+
+    if (maskedCustCount + maskedInstCount + maskedDevCount > 0) {
+      console.log(`[Security] Masked Aadhaar PII across ${maskedCustCount} customers, ${maskedInstCount} installations, ${maskedDevCount} devices.`);
+    }
+
+    // Backfill installation_payments for existing paid/partial installations without ledger rows
+    const paidInsts = db.prepare(`
+      SELECT i.id, i.device_id, i.imei_number, i.sale_price, i.amount_paid, i.payment_status, i.payment_mode, i.utr_number, i.payment_date, i.installation_date, i.payment_remarks
+      FROM installations i
+      WHERE (COALESCE(i.amount_paid, 0) > 0 OR UPPER(COALESCE(i.payment_status, '')) IN ('RECEIVED', 'PAID'))
+        AND NOT EXISTS (SELECT 1 FROM installation_payments p WHERE p.installation_id = i.id)
+    `).all();
+
+    if (paidInsts.length > 0) {
+      const insertPay = db.prepare(`
+        INSERT INTO installation_payments (installation_id, device_id, imei_number, amount, payment_mode, utr_number, received_by, payment_date, remarks)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const validModes = new Set(['UPI', 'CASH', 'BANK_TRANSFER', 'CHEQUE', 'CARD', 'OTHER']);
+      const txBackfill = db.transaction(() => {
+        for (const row of paidInsts) {
+          const amt = Number(row.amount_paid) > 0 ? Number(row.amount_paid) : Number(row.sale_price || 0);
+          if (amt <= 0) continue;
+          const rawMode = String(row.payment_mode || 'UPI').toUpperCase().trim();
+          const mode = validModes.has(rawMode) ? rawMode : 'OTHER';
+          const pDate = row.payment_date || row.installation_date || new Date().toISOString().split('T')[0];
+          insertPay.run(
+            row.id,
+            row.device_id || null,
+            row.imei_number || null,
+            amt,
+            mode,
+            row.utr_number || null,
+            'System Backfill',
+            pDate,
+            row.payment_remarks || 'Initial payment ledger backfill'
+          );
+        }
+      });
+      txBackfill();
+      console.log(`[Database] Backfilled ${paidInsts.length} historical payments into installation_payments ledger.`);
+    }
+  } catch (e) {
+    console.warn('[Database] Phase 1 migration warning:', e.message);
+  }
+
+  // Record versioned schema migrations
+  try {
+    const insertMig = db.prepare('INSERT OR IGNORE INTO schema_migrations (version, name) VALUES (?, ?)');
+    insertMig.run('001', 'phase1_installation_payments_and_aadhar_masking');
+    insertMig.run('002', 'phase2_schema_migrations_and_sync_outbox');
+  } catch (e) {
+    console.warn('[Database] Migration registry warning:', e.message);
   }
 }
 

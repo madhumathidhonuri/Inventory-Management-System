@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X,
@@ -13,9 +13,10 @@ import {
   User,
   Phone,
   RefreshCw,
-  Sparkles
+  Sparkles,
+  History
 } from 'lucide-react';
-import { updateQuickPayment } from '../services/api';
+import { updateQuickPayment, fetchDevicePayments } from '../services/api';
 
 export default function MarkPaymentModal({
   isOpen,
@@ -32,6 +33,22 @@ export default function MarkPaymentModal({
   const [remarks, setRemarks] = useState('');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [paymentHistory, setPaymentHistory] = useState([]);
+
+  useEffect(() => {
+    const devId = item?.device_id || item?.id;
+    if (!isOpen || !devId) {
+      setPaymentHistory([]);
+      return;
+    }
+    fetchDevicePayments(devId)
+      .then((res) => {
+        if (res?.success && Array.isArray(res.data)) {
+          setPaymentHistory(res.data);
+        }
+      })
+      .catch(() => setPaymentHistory([]));
+  }, [isOpen, item?.device_id, item?.id]);
 
   if (!isOpen || !item) return null;
 
@@ -64,7 +81,7 @@ export default function MarkPaymentModal({
         id: item.device_id || item.id,
         payment_status: isFull ? 'RECEIVED' : 'PARTIAL',
         payment_mode: paymentMode,
-        amount_received: previouslyPaid + amtNum,
+        amount_received: amtNum,
         payment_remarks: remarks || `Payment of ₹${amtNum.toLocaleString('en-IN')} received via ${paymentMode}${isPartial ? ` (Partial, Balance Due: ₹${remainingDue.toLocaleString('en-IN')})` : ''}`
       });
 
@@ -230,6 +247,33 @@ export default function MarkPaymentModal({
               })}
             </div>
           </div>
+
+          {/* Prior Payment Installment Ledger */}
+          {paymentHistory.length > 0 && (
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 uppercase tracking-wider">
+                <span className="flex items-center gap-1.5">
+                  <History className="w-3.5 h-3.5 text-emerald-600" />
+                  Prior Installments ({paymentHistory.length})
+                </span>
+                <span className="text-emerald-700">
+                  ₹{paymentHistory.reduce((s, p) => s + Number(p.amount || 0), 0).toLocaleString('en-IN')} paid
+                </span>
+              </div>
+              <div className="max-h-24 overflow-y-auto space-y-1 pr-1">
+                {paymentHistory.map((p) => (
+                  <div key={p.id} className="flex items-center justify-between text-[11px] bg-white border border-slate-100 rounded-lg px-2.5 py-1.5">
+                    <div className="flex items-center gap-2 text-slate-700">
+                      <span className="font-semibold">{p.payment_date}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">{p.payment_mode}</span>
+                      {p.received_by && <span className="text-slate-400 truncate max-w-[100px]">{p.received_by}</span>}
+                    </div>
+                    <span className="font-bold text-emerald-700">₹{Number(p.amount || 0).toLocaleString('en-IN')}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Optional Remarks */}
           <div className="space-y-1">

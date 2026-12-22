@@ -308,6 +308,97 @@ router.get('/aging-analysis', (req, res) => {
   }
 });
 
+// GET /api/devices/renewal-pipeline - SIM & AMC Renewal Pipeline (Expired, 7-day, 30-day buckets)
+router.get('/renewal-pipeline', (req, res) => {
+  try {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    const rows = db.prepare(`
+      SELECT
+        d.id as device_id,
+        d.imei_number,
+        d.sim_number,
+        d.sim_operator,
+        d.sim_expiry_date,
+        i.id as installation_id,
+        i.vehicle_number,
+        i.customer_name,
+        i.customer_contact,
+        i.amc_due_date,
+        i.sim_expiry_date as inst_sim_expiry_date
+      FROM devices d
+      LEFT JOIN installations i ON d.id = i.device_id OR d.imei_number = i.imei_number
+      WHERE COALESCE(NULLIF(d.sim_expiry_date, ''), NULLIF(i.sim_expiry_date, '')) IS NOT NULL
+         OR NULLIF(i.amc_due_date, '') IS NOT NULL
+    `).all();
+
+    const buckets = {
+      sim: { expired: [], due_7_days: [], due_30_days: [] },
+      amc: { expired: [], due_7_days: [], due_30_days: [] },
+      summary: {
+        sim_expired: 0, sim_due_7: 0, sim_due_30: 0,
+        amc_expired: 0, amc_due_7: 0, amc_due_30: 0
+      }
+    };
+
+    const classifyDate = (dateStr) => {
+      if (!dateStr) return null;
+      const d = new Date(dateStr);
+      if (isNaN(d.getTime())) return null;
+      d.setHours(0, 0, 0, 0);
+      const diffDays = Math.ceil((d - today) / (1000 * 60 * 60 * 24));
+      if (diffDays < 0) return { bucket: 'expired', days_remaining: diffDays };
+      if (diffDays <= 7) return { bucket: 'due_7_days', days_remaining: diffDays };
+      if (diffDays <= 30) return { bucket: 'due_30_days', days_remaining: diffDays };
+      return null;
+    };
+
+    for (const r of rows) {
+      const simDate = r.sim_expiry_date || r.inst_sim_expiry_date;
+      const simClass = classifyDate(simDate);
+      if (simClass) {
+        buckets.sim[simClass.bucket].push({
+          device_id: r.device_id,
+          imei_number: r.imei_number,
+          sim_number: r.sim_number,
+          sim_operator: r.sim_operator,
+          expiry_date: simDate,
+          days_remaining: simClass.days_remaining,
+          vehicle_number: r.vehicle_number,
+          customer_name: r.customer_name,
+          customer_contact: r.customer_contact
+        });
+      }
+
+      const amcClass = classifyDate(r.amc_due_date);
+      if (amcClass) {
+        buckets.amc[amcClass.bucket].push({
+          device_id: r.device_id,
+          installation_id: r.installation_id,
+          imei_number: r.imei_number,
+          due_date: r.amc_due_date,
+          days_remaining: amcClass.days_remaining,
+          vehicle_number: r.vehicle_number,
+          customer_name: r.customer_name,
+          customer_contact: r.customer_contact
+        });
+      }
+    }
+
+    buckets.summary.sim_expired = buckets.sim.expired.length;
+    buckets.summary.sim_due_7 = buckets.sim.due_7_days.length;
+    buckets.summary.sim_due_30 = buckets.sim.due_30_days.length;
+    buckets.summary.amc_expired = buckets.amc.expired.length;
+    buckets.summary.amc_due_7 = buckets.amc.due_7_days.length;
+    buckets.summary.amc_due_30 = buckets.amc.due_30_days.length;
+
+    res.json({ success: true, data: buckets });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
 // GET /api/devices/sim-validity - SIM card expiry tracker & carrier analytics
 router.get('/sim-validity', (req, res) => {
   try {
@@ -675,10 +766,33 @@ router.put('/:id', (req, res) => {
   }
 });
 
-// PATCH update payment status & mode in 1 click
+// GET payment ledger history for a device
+router.get('/:id/payments', (req, res) => {
+  try {
+    const { id } = req.params;
+    const device = db.prepare('SELECT id, imei_number FROM devices WHERE id = ?').get(id);
+    if (!device) {
+      return res.status(404).json({ success: false, error: 'Device not found' });
+    }
+    const payments = db.prepare(`
+      SELECT * FROM installation_payments
+      WHERE device_id = ? OR imei_number = ?
+      ORDER BY payment_date DESC, id DESC
+    `).all(device.id, device.imei_number);
+    res.json({ success: true, data: payments });
+  } catch (err) {
+    res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// PATCH update payment status & mode in 1 click (records into installation_payments ledger)
 router.patch('/:id/quick-payment', (req, res) => {
   const { id } = req.params;
-  const { payment_status, payment_mode, amount_received, performed_by } = req.body;
+  const { payment_status, payment_mode, amount_received, performed_by, utr_number, payment_remarks } = req.body;
+
+  if (amount_received !== undefined && amount_received !== null && Number(amount_received) < 0) {
+    return res.status(400).json({ success: false, error: 'Payment amount cannot be negative' });
+  }
 
   try {
     const device = db.prepare('SELECT * FROM devices WHERE id = ?').get(id);
@@ -689,91 +803,140 @@ router.patch('/:id/quick-payment', (req, res) => {
     let attrs = {};
     try { attrs = JSON.parse(device.additional_attributes || '{}'); } catch {}
 
-    const totalDeviceCost = parseFloat(attrs['TOTAL COST'] || attrs['COST'] || attrs['SALE PRICE'] || 0);
-    const amountReceivedNum = amount_received !== undefined && amount_received !== null && !isNaN(Number(amount_received)) ? Number(amount_received) : totalDeviceCost;
+    const reqStatus = String(payment_status || '').toUpperCase().trim();
+    const linkedInsts = db.prepare('SELECT * FROM installations WHERE device_id = ? OR imei_number = ?').all(id, device.imei_number);
+    const primaryInst = linkedInsts[0] || null;
 
+    const totalDeviceCost = Math.max(
+      0,
+      parseFloat(attrs['TOTAL COST'] || attrs['COST'] || attrs['SALE PRICE'] || primaryInst?.sale_price || 0) || 0
+    );
+
+    const validModes = new Set(['UPI', 'CASH', 'BANK_TRANSFER', 'CHEQUE', 'CARD', 'OTHER']);
+    const rawMode = String(payment_mode || 'UPI').toUpperCase().trim();
+    const normalizedMode = validModes.has(rawMode) ? rawMode : 'OTHER';
+    const todayStr = new Date().toISOString().split('T')[0];
+
+    let totalPaid = 0;
     let finalStatus = 'PENDING';
     let balanceDue = totalDeviceCost;
 
-    if (String(payment_status || '').toUpperCase() === 'RECEIVED') {
-      if (totalDeviceCost > 0 && amountReceivedNum < totalDeviceCost) {
-        finalStatus = 'PARTIAL';
-        balanceDue = Math.max(0, totalDeviceCost - amountReceivedNum);
+    const tx = db.transaction(() => {
+      if (reqStatus === 'PENDING') {
+        for (const inst of linkedInsts) {
+          db.prepare('DELETE FROM installation_payments WHERE installation_id = ?').run(inst.id);
+          db.prepare(`
+            UPDATE installations
+            SET payment_status = 'PENDING',
+                amount_paid = 0,
+                payment_date = NULL,
+                payment_remarks = COALESCE(?, payment_remarks)
+            WHERE id = ?
+          `).run(payment_remarks || null, inst.id);
+        }
+        totalPaid = 0;
+        finalStatus = 'PENDING';
+        balanceDue = totalDeviceCost;
       } else {
-        finalStatus = 'RECEIVED';
-        balanceDue = 0;
+        const existingPaid = primaryInst
+          ? (db.prepare('SELECT COALESCE(SUM(amount), 0) as total FROM installation_payments WHERE installation_id = ?').get(primaryInst.id)?.total || Number(primaryInst.amount_paid || 0))
+          : Number(attrs['AMOUNT PAID'] || 0);
+
+        const defaultRemaining = Math.max(0, totalDeviceCost - existingPaid);
+        const paymentIncrement = (amount_received !== undefined && amount_received !== null && !isNaN(Number(amount_received)))
+          ? Number(amount_received)
+          : (reqStatus === 'RECEIVED' ? (defaultRemaining > 0 ? defaultRemaining : totalDeviceCost) : 0);
+
+        if (primaryInst && paymentIncrement > 0) {
+          db.prepare(`
+            INSERT INTO installation_payments (installation_id, device_id, imei_number, amount, payment_mode, utr_number, received_by, payment_date, remarks)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `).run(
+            primaryInst.id,
+            device.id,
+            device.imei_number,
+            paymentIncrement,
+            normalizedMode,
+            utr_number ? String(utr_number).trim() : null,
+            req.body.received_by || performed_by || req.user?.name || 'Staff',
+            todayStr,
+            payment_remarks || null
+          );
+
+          totalPaid = db.prepare('SELECT COALESCE(SUM(amount), 0) as total FROM installation_payments WHERE installation_id = ?').get(primaryInst.id)?.total || 0;
+        } else {
+          totalPaid = existingPaid + paymentIncrement;
+        }
+
+        if (totalDeviceCost > 0) {
+          finalStatus = totalPaid >= totalDeviceCost ? 'RECEIVED' : (totalPaid > 0 ? 'PARTIAL' : 'PENDING');
+          balanceDue = Math.max(0, totalDeviceCost - totalPaid);
+        } else {
+          finalStatus = reqStatus === 'PARTIAL' ? 'PARTIAL' : (totalPaid > 0 || reqStatus === 'RECEIVED' ? 'RECEIVED' : 'PENDING');
+          balanceDue = 0;
+        }
+
+        for (const inst of linkedInsts) {
+          db.prepare(`
+            UPDATE installations
+            SET payment_status = ?,
+                amount_paid = ?,
+                payment_date = ?,
+                payment_mode = COALESCE(?, payment_mode),
+                utr_number = COALESCE(?, utr_number),
+                payment_remarks = COALESCE(?, payment_remarks)
+            WHERE id = ?
+          `).run(
+            finalStatus,
+            totalPaid,
+            todayStr,
+            normalizedMode,
+            utr_number ? String(utr_number).trim() : null,
+            payment_remarks || null,
+            inst.id
+          );
+        }
       }
-    } else if (String(payment_status || '').toUpperCase() === 'PARTIAL') {
-      finalStatus = 'PARTIAL';
-      balanceDue = Math.max(0, totalDeviceCost - amountReceivedNum);
-    }
 
-    const isFullyPaid = finalStatus === 'RECEIVED';
-    const isPartial = finalStatus === 'PARTIAL';
+      const isFullyPaid = finalStatus === 'RECEIVED';
+      const isPartial = finalStatus === 'PARTIAL';
 
-    attrs['AMOUNT RECEIVED'] = isFullyPaid ? 'RECEIVED' : isPartial ? 'PARTIAL' : 'PENDING';
-    attrs['PAYMENT STATUS'] = finalStatus;
+      attrs['AMOUNT RECEIVED'] = isFullyPaid ? 'RECEIVED' : isPartial ? 'PARTIAL' : 'PENDING';
+      attrs['PAYMENT STATUS'] = finalStatus;
 
-    if (isFullyPaid || isPartial) {
-      if (payment_mode) {
-        attrs['PAYMENT MODE'] = String(payment_mode).trim();
+      if (isFullyPaid || isPartial) {
+        if (payment_mode) {
+          attrs['PAYMENT MODE'] = String(payment_mode).trim();
+        }
+        if (req.body.received_by) {
+          attrs['AMOUNT RECEIVED BY'] = String(req.body.received_by).trim();
+        }
+        attrs['AMOUNT PAID'] = totalPaid;
+        attrs['BALANCE DUE'] = balanceDue;
+      } else {
+        delete attrs['PAYMENT MODE'];
+        delete attrs['AMOUNT PAID'];
+        delete attrs['BALANCE DUE'];
       }
-      if (req.body.received_by) {
-        attrs['AMOUNT RECEIVED BY'] = String(req.body.received_by).trim();
-      }
-      attrs['AMOUNT PAID'] = amountReceivedNum;
-      attrs['BALANCE DUE'] = balanceDue;
-    } else {
-      delete attrs['PAYMENT MODE'];
-      delete attrs['AMOUNT PAID'];
-      delete attrs['BALANCE DUE'];
-    }
 
-    const updatedAttrsStr = JSON.stringify(attrs);
-
-    db.prepare(`
-      UPDATE devices
-      SET additional_attributes = ?,
-          updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `).run(updatedAttrsStr, id);
-
-    // Also synchronize payment status in installations ledger
-    try {
       db.prepare(`
-        UPDATE installations
-        SET payment_status = ?,
-            amount_paid = ?,
-            payment_date = ?,
-            payment_mode = COALESCE(?, payment_mode),
-            payment_remarks = COALESCE(?, payment_remarks)
-        WHERE device_id = ? OR imei_number = ?
-      `).run(
-        finalStatus,
-        isFullyPaid ? (totalDeviceCost || amountReceivedNum) : amountReceivedNum,
-        (isFullyPaid || isPartial) ? new Date().toISOString().split('T')[0] : null,
-        payment_mode || 'UPI',
-        req.body.payment_remarks || null,
-        id,
-        device.imei_number
-      );
-    } catch (instErr) {
-      console.warn('[QuickPayment] Note updating installations ledger:', instErr.message);
-    }
+        UPDATE devices
+        SET additional_attributes = ?,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(JSON.stringify(attrs), id);
 
-    // Record History Audit
-    try {
       const remarks = (isFullyPaid || isPartial)
-        ? `Payment marked ${finalStatus}${payment_mode ? ` via ${payment_mode}` : ''}`
+        ? `Payment marked ${finalStatus} (₹${totalPaid} paid${payment_mode ? ` via ${payment_mode}` : ''})`
         : 'Payment marked PENDING';
 
       db.prepare(`
         INSERT INTO device_history (device_id, imei_number, event_type, event_date, from_holder, to_holder, performed_by, remarks)
         VALUES (?, ?, 'STATUS_CHANGED', datetime('now'), ?, ?, ?, ?)
-      `).run(id, device.imei_number, device.current_holder_name || 'Dealer/Customer', device.current_holder_name || 'Dealer/Customer', performed_by || 'Staff', remarks);
-    } catch (hErr) {
-      console.warn('[QuickPayment] Note writing history audit:', hErr.message);
-    }
+      `).run(id, device.imei_number, device.current_holder_name || 'Dealer/Customer', device.current_holder_name || 'Dealer/Customer', performed_by || req.user?.name || 'Staff', remarks);
+    });
+
+    tx();
 
     // Auto-sync to Supabase & Google Sheets
     try {
@@ -788,7 +951,9 @@ router.patch('/:id/quick-payment', (req, res) => {
       data: {
         id: device.id,
         imei_number: device.imei_number,
-        payment_status: isFullyPaid ? 'RECEIVED' : isPartial ? 'PARTIAL' : 'PENDING',
+        payment_status: finalStatus,
+        amount_paid: totalPaid,
+        balance_due: balanceDue,
         payment_mode: attrs['PAYMENT MODE'] || attrs['MODE OF PAYMENT'] || '',
         received_by: attrs['AMOUNT RECEIVED BY'] || '',
         additional_attributes: attrs

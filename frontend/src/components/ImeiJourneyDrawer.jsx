@@ -1,12 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { X, Search, CheckCircle, Truck, Wrench, ShieldAlert, Clock, ArrowRight, User, MapPin, Tag } from 'lucide-react';
-import { fetchDeviceByImei } from '../services/api';
+import { X, Search, CheckCircle, Truck, Wrench, ShieldAlert, Clock, ArrowRight, User, MapPin, Tag, Radio } from 'lucide-react';
+import { fetchDeviceByImei, fetchLiveTelemetryStatus } from '../services/api';
 
 export default function ImeiJourneyDrawer({ isOpen, onClose, initialImei = '' }) {
   const [searchImei, setSearchImei] = useState(initialImei);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [deviceData, setDeviceData] = useState(null);
+  const [telemetry, setTelemetry] = useState(null);
 
   useEffect(() => {
     if (initialImei) {
@@ -21,10 +22,17 @@ export default function ImeiJourneyDrawer({ isOpen, onClose, initialImei = '' })
 
     setLoading(true);
     setError(null);
+    setTelemetry(null);
     try {
       const res = await fetchDeviceByImei(target);
       if (res.success) {
         setDeviceData(res.data);
+        const devImei = (res.data?.device || res.data)?.imei_number || target;
+        fetchLiveTelemetryStatus(devImei)
+          .then((tRes) => {
+            if (tRes?.success) setTelemetry(tRes.data);
+          })
+          .catch(() => {});
       } else {
         setError(res.error || 'Device not found');
         setDeviceData(null);
@@ -145,6 +153,28 @@ export default function ImeiJourneyDrawer({ isOpen, onClose, initialImei = '' })
                       <span className="text-slate-800 font-medium">{dev.vendor_name || dev.source_file || 'Standard'}</span>
                     </div>
                   </div>
+
+                  {telemetry && (
+                    <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-xs">
+                      <span className="text-slate-500 flex items-center gap-1.5">
+                        <Radio className={`w-3.5 h-3.5 ${telemetry.online ? 'text-emerald-600' : 'text-slate-400'}`} />
+                        FuelTracks Live Telemetry
+                      </span>
+                      <span className={`px-2 py-0.5 rounded-full font-semibold ${
+                        telemetry.online
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : telemetry.configured
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-100 text-slate-600'
+                      }`}>
+                        {telemetry.online
+                          ? `ONLINE${telemetry.speed !== null ? ` • ${telemetry.speed} km/h` : ''}`
+                          : telemetry.configured
+                            ? telemetry.status || 'NO PACKET'
+                            : 'BRIDGE UNCONFIGURED'}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 {/* Dynamic Excel Attributes Card */}
