@@ -185,7 +185,15 @@ router.post('/preview-workbook', upload.single('file'), (req, res) => {
       if (!parsed || parsed.totalRows === 0) continue;
 
       const normSheet = sheetName.trim().toLowerCase();
-      const matchedType = allTypes.find(t => t.name.trim().toLowerCase() === normSheet) || null;
+      let matchedType = allTypes.find(t => t.name.trim().toLowerCase() === normSheet) || null;
+      if (!matchedType) {
+        // Fuzzy match for shorthand tab names (e.g. PIONEER -> PIONEERX 101 2G, HDVR CAMERA -> HD CAR DVR DASHCAM)
+        matchedType = allTypes.find(t => {
+          const tNorm = t.name.trim().toLowerCase();
+          return tNorm.includes(normSheet) || normSheet.includes(tNorm) ||
+            (normSheet.includes('hdvr') && tNorm.includes('hd') && tNorm.includes('dvr'));
+        }) || null;
+      }
 
       sheets.push({
         sheetName,

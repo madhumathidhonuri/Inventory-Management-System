@@ -19,6 +19,7 @@ export default function PurchaseUploadPage({ onUploadSuccess }) {
   const [previewData, setPreviewData] = useState(null);
   const [workbookPreview, setWorkbookPreview] = useState(null);
   const [selectedWorkbookSheets, setSelectedWorkbookSheets] = useState({});
+  const [sheetTypeOverrides, setSheetTypeOverrides] = useState({});
   const [importResult, setImportResult] = useState(null);
 
   useEffect(() => {
@@ -114,10 +115,13 @@ export default function PurchaseUploadPage({ onUploadSuccess }) {
       if (res.success && Array.isArray(res.sheets)) {
         setWorkbookPreview(res);
         const initialSelected = {};
+        const initialOverrides = {};
         res.sheets.forEach((s) => {
           initialSelected[s.sheetName] = true;
+          initialOverrides[s.sheetName] = s.matchedDeviceType?.id ? String(s.matchedDeviceType.id) : '__AUTO__';
         });
         setSelectedWorkbookSheets(initialSelected);
+        setSheetTypeOverrides(initialOverrides);
       }
     } catch (err) {
       setError(err.message);
@@ -154,10 +158,13 @@ export default function PurchaseUploadPage({ onUploadSuccess }) {
               };
             });
 
+          const overrideVal = sheetTypeOverrides[s.sheetName];
+          const chosenId = overrideVal && overrideVal !== '__AUTO__' ? Number(overrideVal) : (s.matchedDeviceType?.id || null);
+
           return {
             sheetName: s.sheetName,
-            device_type_id: s.matchedDeviceType?.id || null,
-            new_device_type_name: s.matchedDeviceType ? null : s.sheetName,
+            device_type_id: chosenId,
+            new_device_type_name: chosenId ? null : s.sheetName,
             headers: s.headers,
             items: validItems
           };
@@ -522,15 +529,16 @@ export default function PurchaseUploadPage({ onUploadSuccess }) {
                             </td>
                             <td className="p-2.5 font-bold text-slate-900">{s.sheetName}</td>
                             <td className="p-2.5">
-                              {s.matchedDeviceType ? (
-                                <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold">
-                                  {s.matchedDeviceType.name}
-                                </span>
-                              ) : (
-                                <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">
-                                  + Auto-create "{s.sheetName}"
-                                </span>
-                              )}
+                              <select
+                                value={sheetTypeOverrides[s.sheetName] || '__AUTO__'}
+                                onChange={(e) => setSheetTypeOverrides((prev) => ({ ...prev, [s.sheetName]: e.target.value }))}
+                                className="bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 text-xs font-semibold text-slate-800 max-w-[200px]"
+                              >
+                                <option value="__AUTO__">+ Auto-create "{s.sheetName}"</option>
+                                {deviceTypes.map((dt) => (
+                                  <option key={dt.id} value={String(dt.id)}>{dt.name}</option>
+                                ))}
+                              </select>
                             </td>
                             <td className="p-2.5 text-right font-mono font-bold">{s.validRows}</td>
                             <td className="p-2.5 text-right font-mono text-emerald-700">{s.newRows}</td>
