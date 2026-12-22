@@ -392,6 +392,41 @@ async function runTests() {
       }
     });
 
+    // 25. Multi-Sheet Workbook Confirm API
+    await assertTest('Multi-Sheet Workbook Import API', async () => {
+      const imeiA = `999000111${Date.now().toString().slice(-6)}`;
+      const imeiB = `999000222${Date.now().toString().slice(-6)}`;
+      const wbRes = await makeRequest(testPort, '/api/purchase-batches/confirm-workbook', 'POST', {
+        uploaded_by: 'Test Admin',
+        vendor_name: 'MultiSheet Test Vendor',
+        source_file: 'all_sheets_test.xlsx',
+        sheets: [
+          {
+            sheetName: 'VOLTY',
+            headers: ['IMEI', 'STOCK PLACE'],
+            items: [{ imei: imeiA, sim: '', price: 4500, additional_attributes: { 'STOCK PLACE': 'OFFICE' } }]
+          },
+          {
+            sheetName: 'FMB920',
+            headers: ['IMEI', 'STOCK PLACE'],
+            items: [{ imei: imeiB, sim: '', price: 3200, additional_attributes: { 'STOCK PLACE': 'OFFICE' } }]
+          }
+        ]
+      }, adminToken);
+      if (wbRes.status !== 200 || !wbRes.body.success || wbRes.body.data.totalSheetsImported !== 2) {
+        throw new Error(`Multi-sheet import failed: ${JSON.stringify(wbRes.body)}`);
+      }
+      // Cleanup test devices & batches
+      for (const imei of [imeiA, imeiB]) {
+        const d = db.prepare('SELECT id, purchase_batch_id FROM devices WHERE imei_number = ?').get(imei);
+        if (d) {
+          db.prepare('DELETE FROM device_history WHERE device_id = ?').run(d.id);
+          db.prepare('DELETE FROM devices WHERE id = ?').run(d.id);
+          if (d.purchase_batch_id) db.prepare('DELETE FROM purchase_batches WHERE id = ?').run(d.purchase_batch_id);
+        }
+      }
+    });
+
 
 
     console.log('====================================================');

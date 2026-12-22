@@ -1009,6 +1009,27 @@ export async function fetchRenewalPipeline() {
   return res.json();
 }
 
+export async function previewWorkbookUpload(formData) {
+  const res = await authFetch(`${API_BASE}/purchase-batches/preview-workbook`, {
+    method: 'POST',
+    body: formData
+  });
+  const data = await res.json();
+  if (!res.ok || !data.success) throw new Error(data.error || 'Failed to preview multi-sheet workbook');
+  return data;
+}
+
+export async function confirmWorkbookUpload(payload) {
+  const res = await cachedFetch(`${API_BASE}/purchase-batches/confirm-workbook`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (!res.ok || !data.success) throw new Error(data.error || 'Failed to import multi-sheet workbook');
+  return data;
+}
+
 // ==========================================
 // 🏢 DEALERS MATRIX & MULTI-DEALER REPORT API
 // ==========================================

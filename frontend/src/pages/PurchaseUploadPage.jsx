@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { FileSpreadsheet, Upload, CheckCircle2, AlertTriangle, Download, ArrowRight, Check, X, RefreshCw, FileText } from 'lucide-react';
-import { fetchDeviceTypes, previewPurchaseUpload, confirmPurchaseUpload } from '../services/api';
+import { FileSpreadsheet, Upload, CheckCircle2, AlertTriangle, Download, ArrowRight, Check, X, RefreshCw, FileText, Layers } from 'lucide-react';
+import { fetchDeviceTypes, previewPurchaseUpload, confirmPurchaseUpload, previewWorkbookUpload, confirmWorkbookUpload } from '../services/api';
 import { downloadStyledTemplate } from '../utils/excelExport';
 import * as xlsx from 'xlsx';
 
@@ -17,6 +17,8 @@ export default function PurchaseUploadPage({ onUploadSuccess }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [previewData, setPreviewData] = useState(null);
+  const [workbookPreview, setWorkbookPreview] = useState(null);
+  const [selectedWorkbookSheets, setSelectedWorkbookSheets] = useState({});
   const [importResult, setImportResult] = useState(null);
 
   useEffect(() => {
@@ -56,6 +58,8 @@ export default function PurchaseUploadPage({ onUploadSuccess }) {
       const formData = new FormData();
       formData.append('file', file);
 
+      setPreviewData(null);
+      setWorkbookPreview(null);
       const res = await previewPurchaseUpload(formData);
       if (res.success) {
         setPreviewData(res);
@@ -67,6 +71,121 @@ export default function PurchaseUploadPage({ onUploadSuccess }) {
         setStep(2);
       } else {
         setError(res.error || 'Failed to parse file');
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSwitchSheet = async (sheetName) => {
+    if (!file || !sheetName) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      formData.append('sheet_name', sheetName);
+      const res = await previewPurchaseUpload(formData);
+      if (res.success) {
+        setPreviewData(res);
+        setColumnMapping({
+          imei: res.autoMapping.imei || '',
+          sim: res.autoMapping.sim || '',
+          price: res.autoMapping.price || ''
+        });
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handlePreviewAllSheets = async () => {
+    if (!file) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await previewWorkbookUpload(formData);
+      if (res.success && Array.isArray(res.sheets)) {
+        setWorkbookPreview(res);
+        const initialSelected = {};
+        res.sheets.forEach((s) => {
+          initialSelected[s.sheetName] = true;
+        });
+        setSelectedWorkbookSheets(initialSelected);
+      }
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleConfirmWorkbookImport = async () => {
+    if (!workbookPreview) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const sheetsPayload = workbookPreview.sheets
+        .filter((s) => selectedWorkbookSheets[s.sheetName])
+        .map((s) => {
+          const map = s.autoMapping || {};
+          const validItems = (s.previewRows || [])
+            .filter((r) => r.valid && r.detected_imei)
+            .map((r) => {
+              const extraAttrs = {};
+              if (r.raw) {
+                Object.keys(r.raw).forEach((colKey) => {
+                  if (colKey !== map.imei && colKey !== map.sim && colKey !== map.price) {
+                    extraAttrs[colKey] = r.raw[colKey];
+                  }
+                });
+              }
+              return {
+                imei: r.detected_imei,
+                sim: r.detected_sim,
+                price: r.detected_price,
+                additional_attributes: extraAttrs
+              };
+            });
+
+          return {
+            sheetName: s.sheetName,
+            device_type_id: s.matchedDeviceType?.id || null,
+            new_device_type_name: s.matchedDeviceType ? null : s.sheetName,
+            headers: s.headers,
+            items: validItems
+          };
+        })
+        .filter((s) => s.items.length > 0);
+
+      if (sheetsPayload.length === 0) {
+        setError('Please select at least one sheet with valid IMEI rows.');
+        setLoading(false);
+        return;
+      }
+
+      const res = await confirmWorkbookUpload({
+        uploaded_by: 'Operations Admin',
+        vendor_name: vendorName,
+        source_file: workbookPreview.filename,
+        notes,
+        update_existing: updateExisting,
+        sheets: sheetsPayload
+      });
+
+      if (res.success) {
+        setImportResult(res.data);
+        setWorkbookPreview(null);
+        setStep(3);
+        if (onUploadSuccess) onUploadSuccess();
+      } else {
+        setError(res.error || 'Multi-sheet import failed');
       }
     } catch (err) {
       setError(err.message);
@@ -336,6 +455,115 @@ export default function PurchaseUploadPage({ onUploadSuccess }) {
       {/* Step 2: Validation & Smart Column Mapper */}
       {step === 2 && previewData && (
         <div className="glass-panel p-6 rounded-2xl space-y-5">
+
+          {/* Multi-Sheet Workbook Banner */}
+          {Array.isArray(previewData.sheetNames) && previewData.sheetNames.length > 1 && (
+            <div className="p-4 bg-indigo-50 border border-indigo-200 rounded-2xl space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <Layers className="w-5 h-5 text-indigo-600 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="text-xs font-bold text-indigo-950">
+                      Multi-Sheet Workbook Detected ({previewData.sheetNames.length} Tabs)
+                    </div>
+                    <div className="text-[11px] text-indigo-700">
+                      Switch to a specific tab or import all {previewData.sheetNames.length} tabs in 1 click (auto-matched by tab name).
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {!workbookPreview && (
+                    <select
+                      value={previewData.activeSheet || previewData.sheetNames[0]}
+                      onChange={(e) => handleSwitchSheet(e.target.value)}
+                      disabled={loading}
+                      className="bg-white border border-indigo-300 rounded-xl px-2.5 py-1.5 text-xs font-semibold text-indigo-900"
+                    >
+                      {previewData.sheetNames.map((s) => (
+                        <option key={s} value={s}>{s}</option>
+                      ))}
+                    </select>
+                  )}
+                  <button
+                    type="button"
+                    onClick={workbookPreview ? () => setWorkbookPreview(null) : handlePreviewAllSheets}
+                    disabled={loading}
+                    className="px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    {workbookPreview ? '← Single Tab Mode' : `Import All ${previewData.sheetNames.length} Tabs (1-Click)`}
+                  </button>
+                </div>
+              </div>
+
+              {workbookPreview && (
+                <div className="bg-white border border-indigo-200 rounded-xl overflow-hidden">
+                  <div className="max-h-64 overflow-y-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead className="bg-indigo-50/70 text-indigo-900 font-bold border-b border-indigo-100">
+                        <tr>
+                          <th className="p-2.5 w-10">Use</th>
+                          <th className="p-2.5">Tab Name</th>
+                          <th className="p-2.5">Target Device Type</th>
+                          <th className="p-2.5 text-right">Valid</th>
+                          <th className="p-2.5 text-right">New</th>
+                          <th className="p-2.5 text-right">Existing</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {workbookPreview.sheets.map((s) => (
+                          <tr key={s.sheetName} className="hover:bg-slate-50">
+                            <td className="p-2.5">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(selectedWorkbookSheets[s.sheetName])}
+                                onChange={(e) => setSelectedWorkbookSheets((prev) => ({ ...prev, [s.sheetName]: e.target.checked }))}
+                                className="w-4 h-4 text-indigo-600 rounded cursor-pointer"
+                              />
+                            </td>
+                            <td className="p-2.5 font-bold text-slate-900">{s.sheetName}</td>
+                            <td className="p-2.5">
+                              {s.matchedDeviceType ? (
+                                <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold">
+                                  {s.matchedDeviceType.name}
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">
+                                  + Auto-create "{s.sheetName}"
+                                </span>
+                              )}
+                            </td>
+                            <td className="p-2.5 text-right font-mono font-bold">{s.validRows}</td>
+                            <td className="p-2.5 text-right font-mono text-emerald-700">{s.newRows}</td>
+                            <td className="p-2.5 text-right font-mono text-blue-700">{s.existingRows}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="p-3 bg-indigo-50/40 border-t border-indigo-100 flex items-center justify-between gap-3">
+                    <label className="flex items-center gap-2 text-xs font-semibold text-indigo-950 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={updateExisting}
+                        onChange={(e) => setUpdateExisting(e.target.checked)}
+                        className="w-4 h-4 text-indigo-600 rounded cursor-pointer"
+                      />
+                      <span>Update existing IMEIs</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleConfirmWorkbookImport}
+                      disabled={loading}
+                      className="px-4 py-2 bg-indigo-700 hover:bg-indigo-800 disabled:opacity-50 text-white text-xs font-bold rounded-xl flex items-center gap-2 cursor-pointer"
+                    >
+                      {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <CheckCircle2 className="w-4 h-4" />}
+                      Confirm & Import All Selected Tabs
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
           
           {/* Validation Header Summary */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
