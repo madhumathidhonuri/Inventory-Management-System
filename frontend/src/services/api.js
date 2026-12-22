@@ -16,7 +16,7 @@ export function withAuthToken(url) {
 }
 
 // Authenticated fetch wrapper used by all API calls in this module
-const nativeFetch = typeof window !== 'undefined' ? window.fetch.bind(window) : fetch;
+const nativeFetch = typeof window !== 'undefined' ? window.fetch.bind(window) : globalThis.fetch;
 async function authFetch(url, options = {}) {
   const token = getAuthToken();
   const headers = new Headers(options.headers || {});
@@ -34,6 +34,8 @@ async function authFetch(url, options = {}) {
   }
   return res;
 }
+// Ensure all direct fetch() calls in api.js automatically attach the JWT token
+const fetch = authFetch;
 
 // 🚀 In-Memory Request Cache to save Render free tier bandwidth & CPU
 const apiCache = new Map();
