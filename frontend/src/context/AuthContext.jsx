@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState } from 'react';
+import React, { createContext, useContext, useState, useEffect } from 'react';
 
 const AuthContext = createContext();
 
@@ -211,6 +211,14 @@ export function AuthProvider({ children }) {
     localStorage.removeItem('fueltracks_auth');
     localStorage.removeItem('fueltracks_user');
   };
+
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      logout();
+    };
+    window.addEventListener('fueltracks:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('fueltracks:unauthorized', handleUnauthorized);
+  }, []);
 
   const setRole = (roleKey) => {
     loginAsRole(roleKey);

@@ -29,6 +29,7 @@ async function authFetch(url, options = {}) {
       localStorage.removeItem('fueltracks_token');
       localStorage.removeItem('fueltracks_auth');
       localStorage.removeItem('fueltracks_user');
+      window.dispatchEvent(new Event('fueltracks:unauthorized'));
     } catch {}
   }
   return res;
